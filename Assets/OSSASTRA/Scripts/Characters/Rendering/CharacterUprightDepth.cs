@@ -377,8 +377,17 @@ namespace Ossastra.Characters.Rendering
 
         private static void AssignOwnedSlots(SourceBinding binding, bool alreadyRead)
         {
-            if (binding.renderer == null) return;
-            if (!alreadyRead) binding.renderer.GetSharedMaterials(binding.slots);
+            AssignOwnedSlots(binding, binding.renderer, alreadyRead);
+            var separator = binding.source != null ? binding.source.GetComponent<SkeletonRenderSeparator>() : null;
+            if (separator == null || !separator.isActiveAndEnabled) return;
+            foreach (var part in separator.partsRenderers)
+                if (part != null) AssignOwnedSlots(binding, part.MeshRenderer, false);
+        }
+
+        private static void AssignOwnedSlots(SourceBinding binding, MeshRenderer renderer, bool alreadyRead)
+        {
+            if (renderer == null) return;
+            if (!alreadyRead) renderer.GetSharedMaterials(binding.slots);
             bool changed = false;
             for (int i = 0; i < binding.slots.Count; ++i)
                 for (int j = 0; j < binding.entries.Count; ++j)
@@ -388,7 +397,7 @@ namespace Ossastra.Characters.Rendering
                     if (!binding.overrides.TryGetValue(entry.original, out var mapped) || mapped != entry.variant) continue;
                     binding.slots[i] = entry.variant; changed = true; break;
                 }
-            if (changed) binding.renderer.SetSharedMaterials(binding.slots);
+            if (changed) renderer.SetSharedMaterials(binding.slots);
         }
 
         private void RefreshStatus()
@@ -476,24 +485,30 @@ namespace Ossastra.Characters.Rendering
                 if (binding.source != null) { var touched = binding.source.CustomMaterialOverride; }
             }
             else restore = hasCurrent ? current : entry.original;
-            if (binding.renderer != null)
-            {
-                binding.renderer.GetSharedMaterials(binding.slots);
-                bool changed = false;
-                for (int i = 0; i < binding.slots.Count; ++i)
-                    if (binding.slots[i] == entry.variant) { binding.slots[i] = restore; changed = true; }
-                if (changed)
-                {
-                    binding.renderer.SetSharedMaterials(binding.slots);
-                    if (binding.source != null) { var touched = binding.source.CustomMaterialOverride; }
-                }
-            }
+            bool changed = RestoreOwnedSlots(binding, binding.renderer, entry.variant, restore);
+            var separator = binding.source != null ? binding.source.GetComponent<SkeletonRenderSeparator>() : null;
+            if (separator != null)
+                foreach (var part in separator.partsRenderers)
+                    if (part != null) changed |= RestoreOwnedSlots(binding, part.MeshRenderer, entry.variant, restore);
+            if (changed && binding.source != null) { var touched = binding.source.CustomMaterialOverride; }
             if (entry.variant != null)
             {
                 entry.variant.SetFloat(Enabled, 0);
                 if (Application.isPlaying) Object.Destroy(entry.variant); else Object.DestroyImmediate(entry.variant);
             }
         }
+
+        private static bool RestoreOwnedSlots(SourceBinding binding, MeshRenderer renderer, Material variant, Material restore)
+        {
+            if (renderer == null || variant == null) return false;
+            renderer.GetSharedMaterials(binding.slots);
+            bool changed = false;
+            for (int i = 0; i < binding.slots.Count; ++i)
+                if (binding.slots[i] == variant) { binding.slots[i] = restore; changed = true; }
+            if (changed) renderer.SetSharedMaterials(binding.slots);
+            return changed;
+        }
+
         private static void Release(SourceBinding binding)
         {
             if (!ReferenceEquals(binding.source, null)) binding.source.OnMeshAndMaterialsUpdated -= binding.meshReady;

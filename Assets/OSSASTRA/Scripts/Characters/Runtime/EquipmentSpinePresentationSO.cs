@@ -29,7 +29,7 @@ namespace Ossastra.Characters
         [Min(1)] public int contentVersion=1;
         [Tooltip("非空时从角色RigProfile解析，旧bodyBone字段仅保留历史场兼容。")] public string semanticSocketId;
         [Tooltip("角色的真实骨骼；不使用寻找第一个骨骼的隐式兜底。")] public string bodyBone;
-        [Tooltip("可选；提供颜色/显隐依据，空表示显式不跟随插槽。")] public string bodySlot;
+        [Tooltip("Prefab 在此身体槽的绘制位置插入。留空时沿用 Prefab 唯一替换的身体槽。旧式独立 Spine 用此字段提供颜色／显隐依据。")] public string bodySlot;
         [Tooltip("装备模型自身握持骨骼；动画后将此点对齐身体挂点。")] public string gripBone="grip";
         public bool followBoneRotation=true,followSlotColor=true,followSlotAttachmentVisibility;
         public Vector3 localOffset;
@@ -58,6 +58,8 @@ namespace Ossastra.Characters
 
             var route = rig.CompileRoute(semanticSocketId, body);
             var fallback = rig.Resolve(semanticSocketId, body);
+            if (!string.IsNullOrEmpty(bodySlot) && body.FindSlot(bodySlot) == null)
+                throw new ArgumentException(name + ".bodySlot missing: " + bodySlot);
             bool followsSlot = followSlotColor || followSlotAttachmentVisibility;
             weapon.ValidateHiddenSlots(body, fallback.SlotName, followsSlot);
             foreach (var variant in rig.variants ?? Array.Empty<RigSocketVariant>())

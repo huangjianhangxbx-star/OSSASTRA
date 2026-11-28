@@ -24,6 +24,7 @@ namespace Ossastra.Characters
         private CharacterAbilities abilities;
         private SkeletonAnimation body;
         private SlotView left,right;
+        private MountedWeaponDrawOrder drawOrder;
         public string LastResult {get;private set;}="未初始化";
         public SkeletonAnimation LeftSkeleton=>left?.Animation;
         public SkeletonAnimation RightSkeleton=>right?.Animation;
@@ -46,6 +47,7 @@ namespace Ossastra.Characters
         {
             left?.AppendRenderers(target);
             right?.AppendRenderers(target);
+            drawOrder?.AppendRenderers(target);
         }
 
         public bool TryDetachRight(Guid actionId, out WeaponPresentationRoot weapon)
@@ -66,6 +68,7 @@ namespace Ossastra.Characters
             if (right == null || !right.Owns(actionId, weapon)) return;
             if (right.IsInstance(equipment?.RightDefinition, equipment?.State?.RightInstanceId)) right.Reattach();
             else BindViews();
+            ApplyDrawOrder();
         }
 
         public bool TryRebindPrefabs()
@@ -114,12 +117,29 @@ namespace Ossastra.Characters
             var visible=isActiveAndEnabled&&owner.isActiveAndEnabled&&owner.IsAlive;
             var delta=owner.IsSimulationSuspended||owner.IsLocalHitStop?0:Time.deltaTime;
             left?.Present(owner,bodyView,delta,visible);right?.Present(owner,bodyView,delta,visible);
+            if (visible) ApplyDrawOrder();
+            else drawOrder?.Suspend();
             LastResult="左："+left?.Status+"；右："+right?.Status;
         }
-        public void Hide(){left?.Hide();right?.Hide();}
+        private void ApplyDrawOrder()
+        {
+            if (!isActiveAndEnabled || owner == null || !owner.IsAlive || body == null || body.Skeleton == null ||
+                !(body.Renderer is SkeletonRenderer source)) return;
+            var leftSlot = left?.DrawOrderSlot;
+            var rightSlot = right?.DrawOrderSlot;
+            if (leftSlot == null && rightSlot == null) { drawOrder?.Suspend(); return; }
+            if (drawOrder == null)
+                drawOrder = new MountedWeaponDrawOrder(source, owner.transform,
+                    () => { left?.RestoreBodyMask(); right?.RestoreBodyMask(); });
+            drawOrder.Apply(leftSlot, left?.HeldWeapon, rightSlot, right?.HeldWeapon);
+            // Separator 启动时可能同步绘制。为本帧的常规绘制重新应用内嵌附件屏蔽。
+            left?.ApplyBodyMask();
+            right?.ApplyBodyMask();
+        }
+        public void Hide(){left?.Hide();right?.Hide();drawOrder?.Suspend();}
         private void OnDisable(){Hide();}
         private void OnDestroy(){if(owner!=null)owner.ActionObserved-=OnAction;if(abilities!=null)abilities.Feedback-=OnAbilityFeedback;DisposeViews();}
-        private void DisposeViews(){left?.Dispose();right?.Dispose();left=null;right=null;}
+        private void DisposeViews(){left?.Dispose();right?.Dispose();drawOrder?.Dispose();drawOrder=null;left=null;right=null;}
 
         private sealed class SlotView
         {
@@ -149,6 +169,9 @@ namespace Ossastra.Characters
             private Renderer bodyRenderer;
             private Spine.Bone bodyBone,grip;
             private Spine.Slot bodySlot;
+            private Spine.Slot drawOrderSlot;
+            public Spine.Slot DrawOrderSlot => Weapon == null ? null : drawOrderSlot;
+            public WeaponPresentationRoot HeldWeapon => IsDetached ? null : Weapon;
             private CharacterRigProfileSO rigProfile;
             private ResolvedRigSocket socket;
             private RigSocketRoute socketRoute;
@@ -328,6 +351,9 @@ namespace Ossastra.Characters
                 Weapon.InitializeStaticPose();
                 Animation = Weapon.primarySkeleton;
                 hiddenSlots = (Weapon.hiddenBodySlots ?? Array.Empty<string>()).Select(boundBody.FindSlot).ToArray();
+                drawOrderSlot = string.IsNullOrEmpty(profile.bodySlot)
+                    ? hiddenSlots.Length == 1 ? hiddenSlots[0] : null
+                    : boundBody.FindSlot(profile.bodySlot);
                 hiddenPoses = new Spine.SlotPose[hiddenSlots.Length];
                 hiddenAlphas = new float[hiddenSlots.Length];
                 if (hiddenSlots.Length > 0)
@@ -377,6 +403,7 @@ namespace Ossastra.Characters
                 weapon = null;
                 if (IsDetached || Weapon == null || !PresentPrefab()) return false;
                 Weapon.ShowHeld(true, body.Skeleton.GetColor());
+                Weapon.Sort(bodyRenderer, sortingOffset);
                 detachedAction = actionId;
                 ExecutionId = actionId;
                 // Same instance/meshes. Detaching the container preserves pose and removes the moving character parent.
@@ -411,7 +438,7 @@ namespace Ossastra.Characters
                 else if (meshRenderer != null) target.Add(meshRenderer);
             }
 
-            private void ApplyBodyMask()
+            public void ApplyBodyMask()
             {
                 RestoreBodyMask();
                 for (int i = 0; i < hiddenSlots.Length; i++)
@@ -431,7 +458,7 @@ namespace Ossastra.Characters
             private void RestoreBeforeApply(ISkeletonAnimation _) => RestoreBodyMask();
             private void RestoreAfterMesh(ISkeletonRenderer _) => RestoreBodyMask();
 
-            private void RestoreBodyMask()
+            public void RestoreBodyMask()
             {
                 for (int i = 0; i < hiddenPoses.Length; i++)
                 {
@@ -475,6 +502,7 @@ namespace Ossastra.Characters
                 }
                 hideHooks = false;
                 hiddenSlots = Array.Empty<Spine.Slot>();
+                drawOrderSlot = null;
                 hiddenPoses = Array.Empty<Spine.SlotPose>();
                 hiddenAlphas = Array.Empty<float>();
                 var obsolete = Weapon != null ? Weapon.gameObject : Animation != null ? Animation.gameObject : null;
