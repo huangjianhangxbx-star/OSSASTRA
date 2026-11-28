@@ -10,7 +10,7 @@ using System.Linq;
 
 namespace Ossastra.CharacterCore
 {
-    public enum ActionMarkerKind { Release, Finish, DodgeWindow }
+    public enum ActionMarkerKind { Release, Finish, DodgeWindow, AttackReady }
     public enum ActionFactKind { Accepted, Released, MoveReady, AttackReady, Finished, Cancelled, PhaseChanged }
 
     // 事实是结果，不是任意广播；调用者按返回顺序处理。
@@ -173,6 +173,10 @@ namespace Ossastra.CharacterCore
                 case ActionMarkerKind.DodgeWindow:
                     dodgeWindow = true;
                     return Array.Empty<ActionFact>();
+                case ActionMarkerKind.AttackReady:
+                    if (attackReady) return Array.Empty<ActionFact>();
+                    attackReady = true;
+                    return new[] { Fact(ActionFactKind.AttackReady, elapsed) };
                 case ActionMarkerKind.Finish:
                     moveReady = attackReady = true;
                     definition = null;
@@ -186,6 +190,15 @@ namespace Ossastra.CharacterCore
             if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Cancellation cause required", nameof(reason));
             if (!IsActive) return null;
             var terminal = Fact(ActionFactKind.Cancelled, elapsed, reason);
+            definition = null;
+            return terminal;
+        }
+
+        /// <summary>终结由行为控制的动作，接续是否已开放取决于此前实际发布的 AttackReady。</summary>
+        public ActionFact Finish(Guid expectedAction)
+        {
+            if (!IsActive || expectedAction != actionId) return null;
+            var terminal = Fact(ActionFactKind.Finished, elapsed);
             definition = null;
             return terminal;
         }

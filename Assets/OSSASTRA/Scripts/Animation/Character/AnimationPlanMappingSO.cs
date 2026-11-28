@@ -169,7 +169,7 @@ public class AnimationPlanMappingSO : ScriptableObject
     private List<Entry> GetListForEntry(Entry entry)
     {
         int v = (int)entry.logicID;
-        if ((v >= 11 && v <= 13) || v == 1001) return plansMelee;
+        if ((v >= 11 && v <= 13) || v == 1001 || entry.logicID == EAnimationLogicState.Attack_Mechanism) return plansMelee;
         if (v >= 21 && v <= 30) return plansMovement;
         if (v >= 31 && v <= 36) return plansFirearm;
         if (v >= 37 && v <= 43) return plansJump;

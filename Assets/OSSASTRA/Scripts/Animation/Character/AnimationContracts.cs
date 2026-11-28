@@ -149,6 +149,7 @@ public enum EAnimationLogicState
     MagazineShot = 1108,
     GuardEnter = 1110,
     GuardExit = 1111,
+    Attack_Mechanism = 1112,
     DirectionFace1 = 1201,
     DirectionFace2 = 1202,
     DirectionFace3 = 1203,

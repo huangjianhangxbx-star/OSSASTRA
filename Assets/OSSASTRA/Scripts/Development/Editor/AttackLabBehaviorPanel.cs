@@ -1,5 +1,5 @@
 /*
- * 手感台锁定实际装配的招式，编辑走正式 SO 的 Inspector。
+ * 手感台定位正式招式、装备预制体及阶段动画，编辑走真实资产的 Inspector。
  * 复位与游戏输入继续使用既有手感场，已受理动作保留自己的快照。
  */
 using System;
@@ -10,6 +10,9 @@ using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using ActorRoot = Ossastra.Characters.CharacterRoot;
+using AnimationDriver = Ossastra.CharacterAnimation.CharacterAnimationController;
+using AnimationPlan = Ossastra.CharacterAnimation.CharacterAnimationPlan;
+using Logic = Ossastra.CharacterAnimation.EAnimationLogicState;
 
 namespace Ossastra.Development.Editor
 {
@@ -99,6 +102,8 @@ namespace Ossastra.Development.Editor
             DrawSource("第四段 · 飞踢", FourthSource, "目标推移 " + DescribePush(FourthSource));
             DrawSource("第三段 → 第四段", source, requireSuccess ? "回拉成功后才能接飞踢" : "沿用普攻接段规则");
 
+            DrawWeaponSources();
+
             if (!third.executor)
             {
                 if (thirdShared)
@@ -124,6 +129,68 @@ namespace Ossastra.Development.Editor
                 reset("正式 SO · 芙蕾连段");
             DrawDiagnostics(current);
             EditorGUILayout.EndScrollView();
+        }
+
+        private void DrawWeaponSources()
+        {
+            var equipment = actor.GetComponent<CharacterEquipment>()?.RightDefinition;
+            var presentation = equipment?.spinePresentation;
+            var prefab = presentation?.weaponPrefab;
+            if (presentation)
+                DrawSource("主手武器表现", presentation, equipment.name);
+            if (prefab)
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUILayout.LabelField("实际武器预制体", prefab.name);
+                    if (GUILayout.Button(new GUIContent("打开 Prefab", AssetDatabase.GetAssetPath(prefab)), GUILayout.Width(86)))
+                        AssetDatabase.OpenAsset(prefab);
+                    var weaponView = actor.GetComponent<CharacterEquipmentSpineView>();
+                    using (new EditorGUI.DisabledScope(weaponView == null || !Application.isPlaying ||
+                        actor.ActionActive || weaponView.RightDetached))
+                    {
+                        if (GUILayout.Button(new GUIContent("刷新装配", "空闲时重绑。正在飞行和回拉的匕首继续使用当前装配。"), GUILayout.Width(76)))
+                            weaponView.TryRebindPrefabs();
+                    }
+                }
+            }
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("打开第三段出手 Mapping"))
+                    OpenActionMapping(false);
+                if (GUILayout.Button("打开回拉阶段 Mapping"))
+                    OpenActionMapping(true);
+            }
+        }
+
+        private void OpenActionMapping(bool pull)
+        {
+            var driver = actor.GetComponentInChildren<AnimationDriver>(true);
+            if (driver == null) return;
+            try
+            {
+                AnimationPlan plan;
+                if (pull)
+                {
+                    var phase = third.executor == null ? null : new SerializedObject(third.executor).FindProperty("pullAnimation");
+                    if (phase == null || phase.intValue == (int)Logic.None)
+                        throw new ArgumentException("当前第三段没有回拉动画映射。");
+                    plan = driver.PrepareBasicBehaviorPhase(third, (Logic)phase.intValue, 3).CopyPresentationPlan() as AnimationPlan;
+                }
+                else
+                {
+                    plan = driver.ResolveAction(third, new CharacterAnimationPreparation(true, 3, useAuthoredLogic: true));
+                }
+                var clip = plan?.clips.FirstOrDefault(item => item != null && item.track == 0);
+                if (clip?.runtimeMapping == null)
+                    throw new ArgumentException("当前武器和角色的路由没有解析到正式映射。");
+                EditorUtility.OpenPropertyEditor(clip.runtimeMapping);
+            }
+            catch (ArgumentException error)
+            {
+                EditorUtility.DisplayDialog("无法定位阶段映射", error.Message, "关闭");
+            }
         }
 
         private void AddChainDagger()

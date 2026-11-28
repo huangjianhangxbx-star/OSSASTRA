@@ -63,7 +63,8 @@ namespace Ossastra.Characters
                 executor = definition.executor.CompileExecutor()?.Prepare(owner, source,
                     new CharacterAnimationPreparation(true, stage, useAuthoredLogic: true), definition);
                 if (executor == null || !executor.SupportsBasicAction || !executor.UsesBodyAction ||
-                    executor.InitialPhase != null || !source.IsAvailable || !executor.CanUseSource(source))
+                    (!executor.ControlsBasicPhases && executor.InitialPhase != null) ||
+                    !source.IsAvailable || !executor.CanUseSource(source))
                     throw new ArgumentException("此执行器或当前来源不支持接入普通攻击");
                 return true;
             }
@@ -74,9 +75,10 @@ namespace Ossastra.Characters
             }
         }
 
-        internal void AttachBasicBehavior(ActionDefinitionSO definition, IAbilitySource source,
+        internal bool AttachBasicBehavior(ActionDefinitionSO definition, IAbilitySource source,
             CompiledAbilityExecutor executor, Guid id, int stage, bool companion, ActionImpactRun impact,
-            Func<bool> valid, Action<bool, string, CombatVitals> complete, Action<string, CombatVitals, string> report)
+            Func<bool> valid, Action<bool, string, CombatVitals> complete, Action<string, CombatVitals, string> report,
+            Func<ConfiguredActionSnapshot,bool> changePhase, Func<bool> openContinuation, Func<bool> finish)
         {
             var frozen = new CompiledAbility(definition, executor);
             var direction = owner.StateOrienter.AttackDirection;
@@ -85,16 +87,18 @@ namespace Ossastra.Characters
                 requestSource: companion ? CharacterActionSource.Companion : CharacterActionSource.Player)
             {
                 impactRun = impact, isBasicBehavior = true, basicStage = stage,
-                behaviorValid = valid, behaviorComplete = complete, behaviorReport = report
+                behaviorValid = valid, behaviorComplete = complete, behaviorReport = report,
+                changeBasicPhase = changePhase, openBasicContinuation = openContinuation, finishBasicAction = finish
             };
             ConfigureRunPorts(context);
-            try { RegisterRun(context, executor); }
+            try { RegisterRun(context, executor); return true; }
             catch (Exception ex)
             {
                 // 已受理动作继续遵守原动画，失败后也不能漏出原模板近战。
                 ownedBodyReleases.Add(id);
                 context.CompleteBehavior(false, "初始化失败");
                 Debug.LogException(ex, this);
+                return false;
             }
         }
 
@@ -109,6 +113,18 @@ namespace Ossastra.Characters
             context.releaseDeferredDeliveries = null;
             deliver?.Invoke();
             if (!run.Ended) run.OnActionFact(fact);
+        }
+
+        internal void RouteBasicMarker(Guid id, ActionMarkerKind marker)
+        {
+            var run = runs.FirstOrDefault(item => item.Context.isBasicBehavior && item.Context.id == id && !item.Ended);
+            run?.OnBasicMarker(marker);
+        }
+
+        internal void RouteBasicAnimationEvent(Guid id, string name, int occurrence)
+        {
+            var run = runs.FirstOrDefault(item => item.Context.isBasicBehavior && item.Context.id == id && !item.Ended);
+            run?.OnBasicAnimationEvent(name, occurrence);
         }
 
         private static void CancelBasicBehavior(AbilityRun run, string reason)
@@ -138,10 +154,10 @@ namespace Ossastra.Characters
             }
 
             // 先安装回执路由。普通攻击的构造期投递还需要等待真实动画释放。
-            context.deliveryPort = (current, emission, delivery, channel, posture, flightPosition) =>
+            context.deliveryPort = (current, emission, delivery, channel, posture, flightPosition, origin) =>
             {
-                if (run != null) return EmitDelivery(current, emission, delivery, channel, posture, flightPosition);
-                deferredDeliveries.Enqueue(() => EmitDelivery(current, emission, delivery, channel, posture, flightPosition));
+                if (run != null) return EmitDelivery(current, emission, delivery, channel, posture, flightPosition, origin);
+                deferredDeliveries.Enqueue(() => EmitDelivery(current, emission, delivery, channel, posture, flightPosition, origin));
                 return true;
             };
             var originalCommit = context.commitSource;

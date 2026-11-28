@@ -17,7 +17,7 @@ namespace Ossastra.CharacterLighting
   public bool IsAvailable=>root!=null&&root.isActiveAndEnabled&&root.IsAlive;
   public void AppendEquipmentRenderers(List<Renderer> target)
   {
-   if(spine!=null){if(spine.LeftSkeleton!=null)target.Add(spine.LeftSkeleton.GetComponent<Renderer>());if(spine.RightSkeleton!=null)target.Add(spine.RightSkeleton.GetComponent<Renderer>());}
+   if(spine!=null)spine.AppendRenderers(target);
    if(sprite!=null)target.Add(sprite.PresentedRenderer);
   }
  }

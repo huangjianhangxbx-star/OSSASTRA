@@ -32,8 +32,8 @@ namespace Ossastra.Authoring
         private void OnGUI()
         {
             target=EditorGUILayout.ObjectField("作者定义",target,typeof(ScriptableObject),false);
-            if(GUILayout.Button("使用当前选中并检查")){target=Selection.activeObject;report=Inspect(target);}
-            if(GUILayout.Button("检查当前定义"))report=Inspect(target);
+            if(GUILayout.Button("使用当前选中并检查")){target=Selection.activeObject;report=Inspect(target,preview?.Definition?.rigProfile);}
+            if(GUILayout.Button("检查当前定义"))report=Inspect(target,preview?.Definition?.rigProfile);
             if(target!=null)
             {
                 foreach(var reference in References(target).Distinct())
@@ -84,7 +84,7 @@ namespace Ossastra.Authoring
                 catch(ArgumentException){/* 检查按钮给出完整字段错误；绘制不改变游戏或刷控制台。 */}
             }
         }
-        public static string Inspect(UnityEngine.Object definition)
+        public static string Inspect(UnityEngine.Object definition, CharacterRigProfileSO selectedRig = null)
         {
             if(definition==null)return "未选中定义";
             try
@@ -136,12 +136,25 @@ namespace Ossastra.Authoring
                     if(animationProfile.bindings==null||animationProfile.bindings.Any(b=>b==null||string.IsNullOrWhiteSpace(b.key)||string.IsNullOrWhiteSpace(b.clip))||animationProfile.bindings.Select(b=>b.key).Distinct().Count()!=animationProfile.bindings.Length)
                         throw new ArgumentException("bindings null/missing/duplicate key");
                 }
+                else if(definition is EquipmentSpinePresentationSO staticPresentation && staticPresentation.weaponPrefab != null)
+                {
+                    if (selectedRig != null)
+                        staticPresentation.ValidateForBody(selectedRig.model?.GetSkeletonData(false), selectedRig);
+                    else
+                    {
+                        if (!staticPresentation.weaponPrefab.TryGetComponent(out WeaponPresentationRoot weapon))
+                            throw new ArgumentException("weaponPrefab 缺少根 WeaponPresentationRoot");
+                        weapon.ValidatePresentation();
+                        return "PASS · Prefab 结构。选择具名预览本体后可验证实际 Rig 挂点。\n"+
+                            AssetDatabase.GetAssetPath(staticPresentation.weaponPrefab);
+                    }
+                }
                 else if(definition is EquipmentSpinePresentationSO presentation)
                 {
                     var rigs=AssetDatabase.FindAssets("t:CharacterRigProfileSO",new[]{"Assets/OSSASTRA/VC02B"})
                         .Select(AssetDatabase.GUIDToAssetPath).Select(AssetDatabase.LoadAssetAtPath<CharacterRigProfileSO>).ToArray();
                     if(rigs.Length!=1)throw new ArgumentException("请选择唯一B角色Rig集合；当前数量="+rigs.Length);
-                    presentation.Freeze(rigs[0].model.GetSkeletonData(false),rigs[0]);
+                    presentation.ValidateForBody(rigs[0].model.GetSkeletonData(false),rigs[0]);
                 }
                 else return "INFO · 仅导出字段/引用，无此类型的独立验证器 · "+AssetDatabase.GetAssetPath(definition)+"\n"+string.Join("\n",Fields(definition));
                 return "PASS · "+AssetDatabase.GetAssetPath(definition)+"\n"+string.Join("\n",Fields(definition));

@@ -35,6 +35,8 @@ namespace Ossastra.Combat
             internal readonly Vector2 destination;
             internal readonly float speed, timeout, horizontalTolerance, verticalTolerance;
             internal float elapsed, stepSeconds, beforeDistance, stalled;
+            internal Func<bool> isPaused;
+            internal void PauseWhile(Func<bool> check) => isPaused = check;
 
             internal TargetMotion(ActionImpactMotor motor, Guid actionId, Vector2 destination, float speed,
                 float timeout, float horizontalTolerance, float verticalTolerance)
@@ -141,6 +143,14 @@ namespace Ossastra.Combat
             if (target && motor.PushResistance >= 1) { reason = "免疫推移"; return false; }
             reason = null;
             return true;
+        }
+
+        public static bool CanMoveTarget(Component actor, out string reason)
+        {
+            if (!Resolve(actor, true, out var motor, out reason)) return false;
+            if (!motor.HasMotion) return true;
+            reason = "已有招式运动";
+            return false;
         }
 
         public static bool TryMoveTarget(Component actor, Guid actionId, Vector2 destination, float horizontalSpeed,
@@ -274,6 +284,9 @@ namespace Ossastra.Combat
                 return Vector2.zero;
             }
             var motion = targetMotion;
+            // 关联运动在任一参与者局部停顿时不耗用步长、超时或阻挡累计。
+            motion.stepSeconds = 0f;
+            if (motion.isPaused?.Invoke() == true) return Vector2.zero;
             var position = transform.position;
             if (Mathf.Abs(position.y - motion.destination.y) > motion.verticalTolerance)
             {

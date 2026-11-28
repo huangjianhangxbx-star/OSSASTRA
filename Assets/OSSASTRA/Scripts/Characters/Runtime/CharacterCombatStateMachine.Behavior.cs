@@ -17,6 +17,8 @@ namespace Ossastra.Characters
             public bool Required { get; }
             public bool HandedOff { get; set; }
             public bool Resolved { get; set; }
+            public bool Succeeded, ReleaseIssued, ContinuationOpened;
+            public readonly bool controlsPhases;
             public readonly BasicChainState chain;
             public readonly IAbilitySource source;
             public CombatVitals target;
@@ -25,7 +27,7 @@ namespace Ossastra.Characters
             public readonly int sourceLife;
 
             public BasicBehaviorConnection(Guid id, int stage, bool required, BasicChainState chain,
-                IAbilitySource source, int sourceLife)
+                IAbilitySource source, int sourceLife, bool controlsPhases)
             {
                 Id = id;
                 Stage = stage;
@@ -33,6 +35,7 @@ namespace Ossastra.Characters
                 this.chain = chain;
                 this.source = source;
                 this.sourceLife = sourceLife;
+                this.controlsPhases = controlsPhases;
             }
         }
 
@@ -44,28 +47,86 @@ namespace Ossastra.Characters
             return settings;
         }
 
-        private void BeginBasicBehavior(CharacterAbilities abilities, ActionDefinitionSO action,
+        private bool BeginBasicBehavior(CharacterAbilities abilities, ActionDefinitionSO action,
             CompiledAbilityExecutor executor, IAbilitySource source, Guid id, int stage, bool companion, bool required)
         {
-            var connection = new BasicBehaviorConnection(id, stage, required, chain, source, owner.LifeGeneration);
+            var connection = new BasicBehaviorConnection(id, stage, required, chain, source, owner.LifeGeneration,
+                executor.ControlsBasicPhases);
             behaviorConnection = connection;
             ReportBehavior(connection, "等待真实释放", null, null);
-            abilities.AttachBasicBehavior(action, source, executor, id, stage, companion, ImpactFor(id),
+            return abilities.AttachBasicBehavior(action, source, executor, id, stage, companion, ImpactFor(id),
                 () => IsBehaviorConnectionValid(connection),
                 (success, reason, target) => ResolveBehavior(connection, success, reason, target),
-                (phase, target, detail) => ReportBehavior(connection, phase, target, detail));
+                (phase, target, detail) => ReportBehavior(connection, phase, target, detail),
+                phase => CanAdvanceBasicPhase(connection) && !connection.ContinuationOpened &&
+                    phase?.Timeline?.EventDriven == true && !phase.Loop && ChangeAbilityPhase(id, phase),
+                () => OpenBasicContinuation(connection),
+                () => FinishBasicAction(connection));
+        }
+
+        internal bool OwnsBasicPhases(Guid id) =>
+            behaviorConnection?.controlsPhases == true && behaviorConnection.Id == id && runtime.ActionId == id;
+
+        private bool CanAdvanceBasicPhase(BasicBehaviorConnection connection) =>
+            ReferenceEquals(behaviorConnection, connection) && OwnsBasicPhases(connection.Id) &&
+            connection.source.IsAvailable && owner.LifeGeneration == connection.sourceLife &&
+            !owner.IsSimulationSuspended && !owner.IsLocalHitStop;
+
+        private bool OpenBasicContinuation(BasicBehaviorConnection connection)
+        {
+            if (!CanAdvanceBasicPhase(connection) || !connection.Succeeded || connection.ContinuationOpened ||
+                (connection.Required && chain?.BehaviorResult != ChainBehaviorResult.Succeeded))
+                return false;
+
+            connection.ContinuationOpened = true;
+            foreach (var fact in runtime.ConsumeMarker(connection.Id, ActionMarkerKind.AttackReady))
+                DispatchFact(fact);
+            return true;
+        }
+
+        private bool FinishBasicAction(BasicBehaviorConnection connection)
+        {
+            if (!ReferenceEquals(behaviorConnection, connection) || !OwnsBasicPhases(connection.Id))
+                return false;
+
+            var terminal = runtime.Finish(connection.Id);
+            if (terminal == null)
+                return false;
+            if (!connection.ContinuationOpened && connection.chain == chain && chain?.PreviousActionId == connection.Id)
+            {
+                DiscardPendingComboInput();
+                chain.Clear();
+            }
+            DispatchFact(terminal);
+            return true;
+        }
+
+        private bool RouteManagedBasicMarker(Guid id, ActionMarkerKind marker)
+        {
+            if (!OwnsBasicPhases(id)) return false;
+            if (marker == ActionMarkerKind.Release)
+            {
+                if (behaviorConnection.ReleaseIssued) return true;
+                behaviorConnection.ReleaseIssued = true;
+                return false;
+            }
+
+            (owner.StateAbilities as CharacterAbilities)?.RouteBasicMarker(id, marker);
+            return marker != ActionMarkerKind.DodgeWindow;
         }
 
         private bool IsBehaviorConnectionValid(BasicBehaviorConnection connection) =>
             behaviorConnection == connection && connection.source.IsAvailable && owner.LifeGeneration == connection.sourceLife &&
-            (!connection.Required ? runtime.ActionId == connection.Id :
-             chain == connection.chain && chain.IsConnectionOpen(connection.Id, runtime.SimulationTime));
+            (connection.controlsPhases && runtime.ActionId == connection.Id ||
+             (!connection.Required ? runtime.ActionId == connection.Id :
+             chain == connection.chain && chain.IsConnectionOpen(connection.Id, runtime.SimulationTime)));
 
         private void ResolveBehavior(BasicBehaviorConnection connection, bool success, string reason, CombatVitals target)
         {
             if (behaviorConnection != connection || connection.Resolved) return;
             if (connection.Required && !connection.chain.ReportBehavior(connection.Id, success, runtime.SimulationTime)) return;
             connection.Resolved = true;
+            connection.Succeeded = success;
             if (success && target != null)
             {
                 connection.target = target;
@@ -114,7 +175,7 @@ namespace Ossastra.Characters
             // 卡肉缓存也归当前连接，失败不会触发下一轮的第一击。
             DiscardPendingComboInput();
             behaviorConnection.Resolved = true;
-            ReportBehavior(behaviorConnection, "失败", null, reason);
+            ReportBehavior(behaviorConnection, behaviorConnection.Succeeded ? "接段资格已失效" : "失败", null, reason);
         }
     }
 }

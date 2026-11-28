@@ -72,6 +72,30 @@ namespace Ossastra.Combat
                     release.ActionId, release.ParentExecutionId, release.EmissionIndex, outcome.TargetId);
         }
 
+        internal bool HasStopFor(Guid execution) => execution != Guid.Empty && hitStop.Parent == execution;
+
+        // 机制反馈共享本体时钟、恢复窗口和上限，独立于实际伤害结算。
+        internal bool RequestMechanismHitStop(Guid execution, string node, float seconds)
+        {
+            if (seconds <= 0 || float.IsNaN(seconds) || float.IsInfinity(seconds) || execution == Guid.Empty) return false;
+            string rejection = !SupportsLocalHitStop || !IsAvailable ? "本体不可停顿"
+                : hitStop.Parent != Guid.Empty ? "已有待处理或进行中的停顿" : "恢复间隔内";
+            if (!SupportsLocalHitStop || !IsAvailable ||
+                !hitStop.Request(execution, seconds, Time.frameCount, Time.unscaledTimeAsDouble))
+            {
+                LastHitStop = node + " · " + rejection;
+                (CombatTraceProbe.For(this) ?? CombatTraceProbe.ForExecution(this, execution))?.Note(
+                    "反馈", "机制卡肉被拒绝", LastHitStop, execution, execution, 0, Health?.Id);
+                return false;
+            }
+            stopRelease = stopParent = execution;
+            stopEmission = 0;
+            string detail = $"{node} · {hitStop.RequestedSeconds * 1000:0.#} ms";
+            if (hitStop.RequestedSeconds < seconds) detail += "（上限截断）";
+            TraceHitStop("机制卡肉请求", detail);
+            return true;
+        }
+
         private void BeginHitStop(AttackRelease release, float seconds)
         {
             if (!SupportsLocalHitStop || !IsAvailable ||

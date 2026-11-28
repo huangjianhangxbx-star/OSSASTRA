@@ -167,7 +167,7 @@ namespace Ossastra.Inventory
             {
                 foreach(var root in coordinator.Characters.Where(r=>move.To==HandId(r.ActorId,InventoryHand.Left)||move.To==HandId(r.ActorId,InventoryHand.Right)))
                 {
-                    try{var data=root.GetComponentInChildren<Spine.Unity.SkeletonAnimation>()?.Skeleton?.Data;definition.equipment.spinePresentation?.Freeze(data,root.Definition?.rigProfile);}
+                    try{var data=root.GetComponentInChildren<Spine.Unity.SkeletonAnimation>()?.Skeleton?.Data;definition.equipment.spinePresentation?.ValidateForBody(data,root.Definition?.rigProfile);}
                     catch(ArgumentException error){return error.Message;}
                 }
             }
@@ -225,4 +225,3 @@ namespace Ossastra.Inventory
         {initialized=false;if(Ledger!=null)Ledger.Changed-=OnChanged;if(coordinator!=null)foreach(var root in coordinator.Characters)if(root!=null)root.Died-=OnDied;RuntimeChanged=null;}
     }
 }
-

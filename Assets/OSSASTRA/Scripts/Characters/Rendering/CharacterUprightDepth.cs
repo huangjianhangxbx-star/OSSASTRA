@@ -28,6 +28,12 @@ namespace Ossastra.Characters.Rendering
         private readonly List<SourceBinding> sources = new List<SourceBinding>(3);
         private readonly List<Camera> renderingCameras = new List<Camera>(2);
         private readonly SpriteUprightDepthMaterialBinding spriteBinding = new SpriteUprightDepthMaterialBinding();
+        private readonly List<Renderer> equippedRenderers = new List<Renderer>();
+        private readonly HashSet<SkeletonRenderer> equippedSpines = new HashSet<SkeletonRenderer>();
+        private readonly HashSet<SpriteRenderer> equippedSprites = new HashSet<SpriteRenderer>();
+        private readonly List<SpriteRenderer> releasedSprites = new List<SpriteRenderer>();
+        private readonly Dictionary<SpriteRenderer, SpriteUprightDepthMaterialBinding> weaponSpriteBindings =
+            new Dictionary<SpriteRenderer, SpriteUprightDepthMaterialBinding>();
         private Transform actor;
         private CharacterEquipmentSpineView equipment;
         private CharacterEquipmentView spriteEquipment;
@@ -44,7 +50,13 @@ namespace Ossastra.Characters.Rendering
         public int BoundSourceCount => sources.Count;
         public int OwnedVariantCount
         {
-            get { int count = spriteBinding.OwnedMaterialCount; for (int i = 0; i < sources.Count; ++i) count += sources[i].entries.Count; return count; }
+            get
+            {
+                int count = spriteBinding.OwnedMaterialCount;
+                foreach (var binding in weaponSpriteBindings.Values) count += binding.OwnedMaterialCount;
+                for (int i = 0; i < sources.Count; ++i) count += sources[i].entries.Count;
+                return count;
+            }
         }
         public int OwnedCoverageMaterialCount
         { get { int count=0; for(int i=0;i<sources.Count;++i)count+=sources[i].coverage.OwnedMaterialCount;return count; } }
@@ -95,6 +107,7 @@ namespace Ossastra.Characters.Rendering
                 Reconcile(binding);
             }
             spriteBinding.SetRequestedShader(SelectedSpriteShader);
+            foreach (var binding in weaponSpriteBindings.Values) binding.SetRequestedShader(SelectedSpriteShader);
             SetCameraMode(renderingCameras.Count == 0 ? null : renderingCameras[renderingCameras.Count - 1]);
         }
 
@@ -109,19 +122,27 @@ namespace Ossastra.Characters.Rendering
             if (bodySkeleton == null || !bodySkeleton.transform.IsChildOf(actor))
             { Suspend(); LastResult = "需要本角色显式bodySkeleton；原深度"; return; }
 
-            // 最多三个正式端口，常态不创建HashSet、临时数组或LINQ枚举器。
-            SkeletonRenderer left = equipment == null || equipment.LeftSkeleton == null ? null : equipment.LeftSkeleton.GetComponent<SkeletonRenderer>();
-            SkeletonRenderer right = equipment == null || equipment.RightSkeleton == null ? null : equipment.RightSkeleton.GetComponent<SkeletonRenderer>();
+            // 装备端口显式登记所属渲染器。常态复用缓存，不扫描任何场景或武器层级。
+            equippedRenderers.Clear();
+            equippedSpines.Clear();
+            equippedSprites.Clear();
+            equipment?.AppendRenderers(equippedRenderers);
+            foreach (var member in equippedRenderers)
+            {
+                if (member == null) continue;
+                if (member is SpriteRenderer weaponSprite) equippedSprites.Add(weaponSprite);
+                if (member.TryGetComponent<SkeletonRenderer>(out var skeleton) && skeleton != bodySkeleton)
+                    equippedSpines.Add(skeleton);
+            }
             for (int i = sources.Count - 1; i >= 0; --i)
             {
                 var source = sources[i].source;
-                if (source == null || source != bodySkeleton && source != left && source != right)
+                if (source == null || source != bodySkeleton && !equippedSpines.Contains(source))
                 { Release(sources[i]); sources.RemoveAt(i); statusDirty = true; }
             }
             KeepSource(bodySkeleton);
-            if (left != null && left != bodySkeleton) KeepSource(left);
-            if (right != null && right != bodySkeleton && right != left) KeepSource(right);
-            // 唯一正式只读端口；不反射旧私有字段，不搜索名字或其它Sprite。
+            foreach (var skeleton in equippedSpines) KeepSource(skeleton);
+            RefreshWeaponSpriteDepth();
             spriteBinding.Bind(spriteEquipment == null ? null : spriteEquipment.PresentedRenderer, actor, SelectedSpriteShader);
             statusDirty |= gameplayCamera != camera || !prepared;
             gameplayCamera = camera;
@@ -129,6 +150,25 @@ namespace Ossastra.Characters.Rendering
             BindCallbacks();
             SetCameraMode(null);
             RefreshStatus();
+        }
+
+        private void RefreshWeaponSpriteDepth()
+        {
+            releasedSprites.Clear();
+            foreach (var pair in weaponSpriteBindings)
+            {
+                if (pair.Key != null && equippedSprites.Contains(pair.Key)) continue;
+                pair.Value.Dispose();
+                releasedSprites.Add(pair.Key);
+            }
+            foreach (var sprite in releasedSprites) weaponSpriteBindings.Remove(sprite);
+            foreach (var sprite in equippedSprites)
+            {
+                if (!weaponSpriteBindings.TryGetValue(sprite, out var binding))
+                    weaponSpriteBindings.Add(sprite, binding = new SpriteUprightDepthMaterialBinding());
+                // 已被武器端口限定的实例可离手。其生命仍归当前 actor 的装备端口。
+                binding.Bind(sprite, sprite.transform, SelectedSpriteShader);
+            }
         }
 
         private SourceBinding FindSource(ISkeletonRenderer renderer)
@@ -140,7 +180,8 @@ namespace Ossastra.Characters.Rendering
 
         private void KeepSource(SkeletonRenderer source)
         {
-            if (source == null || !source.transform.IsChildOf(actor) || source.gameObject.scene != actor.gameObject.scene) return;
+            if (source == null || source.gameObject.scene != actor.gameObject.scene ||
+                (source == bodySkeleton ? !source.transform.IsChildOf(actor) : !equippedSpines.Contains(source))) return;
             var binding = FindSource(source);
             if (binding == null)
             {
@@ -161,7 +202,8 @@ namespace Ossastra.Characters.Rendering
             if(binding.coverageShader!=opaqueCoverageShader)
             {
                 binding.coverage.Suspend();binding.coverageShader=opaqueCoverageShader;
-                if(opaqueCoverageShader!=null)binding.coverage.Bind(binding.renderer,actor,opaqueCoverageShader);
+                if(opaqueCoverageShader!=null)
+                    binding.coverage.Bind(binding.renderer, source == bodySkeleton ? actor : source.transform, opaqueCoverageShader);
             }
             if(opaqueCoverageShader!=null)binding.coverage.Synchronize();
         }
@@ -393,6 +435,7 @@ namespace Ossastra.Characters.Rendering
                     variant.SetVector(Foot, foot); variant.SetVector(Normal, normal); variant.SetFloat(Enabled, active ? 1 : 0);
                 }
             spriteBinding.SetCameraMode(active,foot,normal);
+            foreach (var binding in weaponSpriteBindings.Values) binding.SetCameraMode(active, foot, normal);
             for(int i=0;i<sources.Count;++i)
                 sources[i].coverage.BeginCamera(camera,active?gameplayCamera:null,foot,normal);
         }
@@ -412,6 +455,12 @@ namespace Ossastra.Characters.Rendering
             for (int i = sources.Count - 1; i >= 0; --i) Release(sources[i]);
             sources.Clear();
             spriteBinding.Suspend();
+            foreach (var binding in weaponSpriteBindings.Values) binding.Dispose();
+            weaponSpriteBindings.Clear();
+            equippedRenderers.Clear();
+            equippedSpines.Clear();
+            equippedSprites.Clear();
+            releasedSprites.Clear();
             LastResult = "已归还自有显示深度；原材质/原深度";
         }
 

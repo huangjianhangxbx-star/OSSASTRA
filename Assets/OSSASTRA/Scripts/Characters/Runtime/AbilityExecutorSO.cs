@@ -13,6 +13,7 @@ namespace Ossastra.Characters
         public virtual CharacterActionKind ActionKind=>UsesBodyAction?CharacterActionKind.Main:CharacterActionKind.Offhand;
         public virtual bool IsAttack => true;
         public virtual bool SupportsBasicAction => false;
+        public virtual bool ControlsBasicPhases => false;
         public virtual CompiledAbilityExecutor Prepare(CharacterRoot owner)=>this;
         public virtual CompiledAbilityExecutor Prepare(CharacterRoot owner,IAbilitySource source)=>Prepare(owner);
         public virtual CompiledAbilityExecutor Prepare(CharacterRoot owner,IAbilitySource source,CharacterAnimationPreparation preparation)=>Prepare(owner,source);

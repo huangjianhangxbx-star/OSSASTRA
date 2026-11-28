@@ -104,17 +104,21 @@ namespace Ossastra.CharacterAnimation
                 (!signal.Calibrated && signal.Purpose == AnimationSignalPurpose.Marker);
             if (logicalSource && signal.ActionId != Guid.Empty && root && signal.LifeGeneration == root.LifeGeneration)
                 root.StateArbitrator?.Combat?.OnImpactSpine(signal.ActionId, signal.PhaseId,
-                    signal.Name, signal.Occurrence, signal.Animation);
+                    signal.Name, signal.Occurrence, signal.Animation, signal.Track);
             SpineSignal?.Invoke(signal);
             if(signal.Calibrated && signal.Purpose==AnimationSignalPurpose.Effect) EffectRequested?.Invoke(this,signal);
             if(!signal.CanDriveActionTiming || signal.Purpose!=AnimationSignalPurpose.Marker || signal.ActionId==Guid.Empty)return;
             switch(signal.Meaning)
             {
                 case AnimationEventMeaning.Release: root.ConsumeAnimationMarker(signal.ActionId,signal.PhaseId,ActionMarkerKind.Release);break;
-                case AnimationEventMeaning.Finish: root.ConsumeAnimationMarker(signal.ActionId,signal.PhaseId,ActionMarkerKind.Finish);break;
+                case AnimationEventMeaning.Finish:
+                    if (root.StateArbitrator?.Combat?.OwnsBasicPhases(signal.ActionId) != true)
+                        root.ConsumeAnimationMarker(signal.ActionId, signal.PhaseId, ActionMarkerKind.Finish);
+                    break;
                 case AnimationEventMeaning.DodgeCancel: root.ConsumeAnimationMarker(signal.ActionId,signal.PhaseId,ActionMarkerKind.DodgeWindow);break;
             }
         }
+        private Guid completedBasicPhase;
         private Guid checkedPlaybackPhase;
         public void FlushSignals()
         {
@@ -125,6 +129,16 @@ namespace Ossastra.CharacterAnimation
             if(track==null || !handle.IsCurrent(track,out var clip) ||
                 clip.runtimeActionId!=capturedId || clip.runtimePhaseId!=phaseId)
                 root.CancelOwnedMainAction(capturedId,"calibrated-playback-lost");
+            else if (!track.Loop && track.IsComplete)
+            {
+                if (root.StateArbitrator?.Combat?.OwnsBasicPhases(capturedId) == true)
+                {
+                    if (completedBasicPhase == phaseId) return;
+                    completedBasicPhase = phaseId;
+                    root.ConsumeAnimationMarker(capturedId, phaseId, ActionMarkerKind.Finish);
+                }
+
+            }
         }
         /// <summary>返回实际装配、模型及状态路由选中的片段，并保留映射来源。</summary>
         public CharacterAnimationPlan ResolveAction(ActionDefinitionSO definition, CharacterAnimationPreparation preparation)
@@ -166,6 +180,29 @@ namespace Ossastra.CharacterAnimation
             return FreezePlan(ResolveAction(definition, preparation), null, definition.definitionId, definition);
         }
 
+        /// <summary>用现有映射冻住专职普攻的后续身体片段。该阶段没有新的伤害释放。</summary>
+        public ConfiguredActionSnapshot PrepareBasicBehaviorPhase(Ossastra.Characters.ActionDefinitionSO action, EAnimationLogicState logic,
+            int stage, string requiredEvent = null, int occurrence = 0)
+        {
+            if (action == null || logic == EAnimationLogicState.None || !Enum.IsDefined(typeof(EAnimationLogicState), logic))
+                throw new ArgumentException("缺少专职行为使用的身体阶段动画映射");
+            var semantic = stage == 1 ? EAnimSemantic.Attack_Normal_1 :
+                stage == 2 ? EAnimSemantic.Attack_Normal_2 : stage == 3 ? EAnimSemantic.Attack_Normal_3 :
+                stage == 4 ? EAnimSemantic.Attack_Normal_4 : EAnimSemantic.Ability;
+            var plan = ResolveCandidate(logic, semantic, AnimationIntentSourceStateMachine.MainHand, true, stage, true);
+            var primary = plan?.clips.FirstOrDefault(clip => clip != null && clip.track == 0);
+            var animation = primary == null ? null : skeleton?.Skeleton?.Data?.FindAnimation(primary.animaName);
+            if (animation == null || primary.loop || animation.Duration <= 0f ||
+                plan.queuedClips.Any(queued => queued?.clip?.track == 0))
+                throw new ArgumentException($"阶段动画 {logic} 需要一个可自然结束的身体主轨片段");
+            if (!string.IsNullOrWhiteSpace(requiredEvent) && (occurrence < 0 ||
+                AnimationCalibrationSO.Events(animation).Count(item => item.Data.Name == requiredEvent) <= occurrence))
+                throw new ArgumentException($"{animation.Name} 缺少第 {occurrence + 1} 个事件「{requiredEvent}」");
+
+            return FreezePlan(plan, BasicAttackDefinition.FromEvents(action.damage, action.postureImpact),
+                action.definitionId, action, managedContinuationPhase: true);
+        }
+
         private readonly System.Collections.Generic.HashSet<string> eventDiagnostics = new System.Collections.Generic.HashSet<string>();
 
 #if UNITY_EDITOR
@@ -190,7 +227,7 @@ namespace Ossastra.CharacterAnimation
 #endif
 
         private ConfiguredActionSnapshot FreezePlan(CharacterAnimationPlan original, BasicAttackDefinition timeline,
-            string behavior = null, ActionDefinitionSO action = null)
+            string behavior = null, ActionDefinitionSO action = null, bool managedContinuationPhase = false)
         {
             if (!ValidatePlan(original, out var reason)) throw new ArgumentException(reason);
             var plan = original.CloneFor(root);
@@ -216,10 +253,10 @@ namespace Ossastra.CharacterAnimation
                     if (drives && clip != primary)
                         throw new ArgumentException("只有本动作的主播放片段可以驱动玩法时序");
                     clip.runtimeMappingConfigured = true;
-                    clip.runtimeEventTimingCarrier = drives;
+                    clip.runtimeEventTimingCarrier = drives || (managedContinuationPhase && clip == primary);
                     clip.runtimeFps = fps;
                     clip.runtimeMarkers = AnimationClipEventConfiguration.Freeze(animation, skeletonData,
-                        clip.track, fps, rows, drives, message =>
+                        clip.track, fps, rows, drives && !managedContinuationPhase, message =>
                         {
                             string detail = location + "：" + message;
                             if (eventDiagnostics.Add(detail)) Debug.LogWarning(detail, this);
@@ -234,7 +271,7 @@ namespace Ossastra.CharacterAnimation
 
             // 新配置和旧校准互斥。已明确配置的片段缺关键绑定时上方直接拒绝，不回读旧秒数。
             var profile = handle.Profile;
-            if (primary?.runtimeMappingConfigured != true && profile != null && profile.Drives(behavior))
+            if (!managedContinuationPhase && primary?.runtimeMappingConfigured != true && profile != null && profile.Drives(behavior))
             {
                 FreezeLegacyMarkers(primary, profile, behavior);
                 drivesTiming = true;

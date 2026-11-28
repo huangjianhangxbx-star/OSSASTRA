@@ -14,12 +14,14 @@ namespace Ossastra.Characters
   private BasicActionRuntime runtime;
   private ActionImpactRun impactRun;
   internal ActionImpactRun ImpactFor(Guid id) => impactRun?.Id == id ? impactRun : null;
-  internal void OnImpactSpine(Guid action, Guid phase, string eventName, int occurrence = -1, string animation = null)
+  internal void OnImpactSpine(Guid action, Guid phase, string eventName, int occurrence = -1, string animation = null, int track = 0)
   {
       if (owner.IsSimulationSuspended || runtime.ActionId != action || phase == Guid.Empty ||
           !(owner.StatePresentation is Ossastra.CharacterAnimation.CharacterAnimationController controller) ||
           controller.CapturedPhaseId != phase) return;
       ImpactFor(action)?.Spine(eventName, occurrence, animation);
+      if (track == 0 && OwnsBasicPhases(action))
+          (owner.StateAbilities as CharacterAbilities)?.RouteBasicAnimationEvent(action, eventName, occurrence);
   }
   private BasicAttackDefinition definition,secondDefinition;
   private BasicAttackDefinition[] configuredAttacks;
@@ -190,6 +192,8 @@ namespace Ossastra.Characters
       if (owner.IsSimulationSuspended || !runtime.EventDriven || runtime.ActionId != id ||
           !(owner.StatePresentation is Ossastra.CharacterAnimation.CharacterAnimationController controller) ||
           controller.CapturedActionId != id || phase == Guid.Empty || controller.CapturedPhaseId != phase) return false;
+      if (RouteManagedBasicMarker(id, marker)) return true;
+      if (controller.CapturedActionId != id || controller.CapturedPhaseId != phase) return false;
       foreach (var fact in runtime.ConsumeMarker(id, marker)) DispatchFact(fact);
       return true;
   }
@@ -241,7 +245,8 @@ namespace Ossastra.Characters
   }
   public void PrepareFrame(CharacterInputFrame frame)
   {
-      if (!owner.HasPlayerInput || !owner.StateFocused) ClearBuffer();
+      if ((!owner.HasPlayerInput && !(autonomousAction && OwnsBasicPhases(runtime.ActionId))) || !owner.StateFocused)
+          ClearBuffer();
       else if (owner.IsPaused && behaviorConnection == null) ClearBuffer();
       else if (chain != null && !ChainAvailable) chain.Clear();
       ClearStaleComboInput(frame);
@@ -423,7 +428,7 @@ namespace Ossastra.Characters
                 return;
             }
             var selected=stage==2?secondDefinition:definition;
-            ConfiguredActionSnapshot phase=prepared?.Phase;
+            ConfiguredActionSnapshot phase=executor?.InitialPhase ?? prepared?.Phase;
             if (phase == null && actionConfig != null && !TryResolveConfiguredAction(actionConfig, out phase,
                 out var configurationError, new CharacterAnimationPreparation(true, stage, useAuthoredLogic: true)))
             {
@@ -435,6 +440,13 @@ namespace Ossastra.Characters
                 try{phase=defaults.FreezeDefaultAction(selected,stage);}catch(ArgumentException error){lastFact="Rejected: "+error.Message;return;}
             }
             if(phase!=null){if(!ValidatePrepared(phase,out var phaseError)){lastFact="Rejected: "+phaseError;return;}selected=phase.Timeline;}
+            if (executor?.ControlsBasicPhases == true &&
+                (phase == null || !selected.EventDriven || phase.Loop ||
+                 !(owner.StatePresentation is Ossastra.CharacterAnimation.CharacterAnimationController)))
+            {
+                lastFact = "Rejected: 专职阶段需要可完成的事件驱动身体动画";
+                return;
+            }
             var signature=owner.Actions.CreateRequest(CharacterActionKind.Main,aiTarget==null?CharacterActionSource.Player:CharacterActionSource.Companion,aiTarget==null?"player-input:Stage"+stage:"companion:Stage1").WithPostureTarget(
                 actionConfig == null || actionConfig.actionPostureExposure == -1 ? 20 : actionConfig.actionPostureExposure);
             ActionRequestResult request=null;
@@ -457,7 +469,7 @@ namespace Ossastra.Characters
                 BindPostureRecovery(request.Fact.ActionId, phase, marker);
                 if(prepared!=null)
                 {
-                    (owner.StatePresentation as ICharacterConfiguredAnimation)?.CapturePhase(request.Fact.ActionId,prepared.Phase);
+                    (owner.StatePresentation as ICharacterConfiguredAnimation)?.CapturePhase(request.Fact.ActionId,phase);
                     owner.StateMainAction.Accept(request.Fact.ActionId,prepared,aiTarget==null?owner.StateOrienter.AttackDirection:aiTarget.transform.position-owner.transform.position);
                 }
                 else if(phase!=null)(owner.StatePresentation as ICharacterConfiguredAnimation)?.CapturePhase(request.Fact.ActionId,phase);
@@ -469,9 +481,11 @@ namespace Ossastra.Characters
                 impactRun = ActionImpactRun.Accept(owner, effectDefinition, effectiveAction?.effects, request.Fact.ActionId,
                     owner.StateOrienter.AttackDirection, $"{owner.StateEquipment?.State?.RightInstanceId}/段{stage}", prepared?.Stage.DashDistance > 0);
                 behaviorConnection = null;
-                if (executor != null)
+                bool behaviorStarted = executor == null ||
                     BeginBasicBehavior(abilities, effectiveAction, executor, behaviorSource, request.Fact.ActionId, stage, aiTarget != null, needsSuccess);
                 ObserveFact(request.Fact); owner.StateOrienter.FaceAttackDirection();
+                if (!behaviorStarted && executor.ControlsBasicPhases && behaviorConnection != null)
+                    FinishBasicAction(behaviorConnection);
             }
             else lastFact="Rejected: "+request.Reason;
         }

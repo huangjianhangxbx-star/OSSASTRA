@@ -37,6 +37,44 @@ namespace Ossastra.Characters
         public float RightGripError=>right?.GripError??0;
         public string LeftAnchorBone=>left?.AnchorBone;
         public string RightAnchorBone=>right?.AnchorBone;
+        public SkeletonAnimation BodySkeleton => body;
+        public WeaponPresentationRoot RightWeapon => right?.Weapon;
+        public bool RightUsesPrefab => equipment != null && equipment.RightDefinition?.spinePresentation?.weaponPrefab != null;
+        public bool RightDetached => right?.IsDetached == true;
+
+        public void AppendRenderers(List<Renderer> target)
+        {
+            left?.AppendRenderers(target);
+            right?.AppendRenderers(target);
+        }
+
+        public bool TryDetachRight(Guid actionId, out WeaponPresentationRoot weapon)
+        {
+            weapon = null;
+            if (!isActiveAndEnabled || owner == null || !owner.IsAlive || actionId == Guid.Empty ||
+                !owner.ActionActive || owner.DataBus.ActionId != actionId) return false;
+            BindViews();
+            return right != null && right.TryDetach(actionId, out weapon);
+        }
+
+        public bool OwnsRight(Guid actionId, WeaponPresentationRoot weapon)
+            => right != null && right.Owns(actionId, weapon)
+                && right.IsInstance(equipment?.RightDefinition, equipment?.State?.RightInstanceId);
+
+        public void ReturnRight(Guid actionId, WeaponPresentationRoot weapon)
+        {
+            if (right == null || !right.Owns(actionId, weapon)) return;
+            if (right.IsInstance(equipment?.RightDefinition, equipment?.State?.RightInstanceId)) right.Reattach();
+            else BindViews();
+        }
+
+        public bool TryRebindPrefabs()
+        {
+            if (!isActiveAndEnabled || owner == null || !owner.IsAlive || owner.ActionActive ||
+                abilities?.IsBusy == true || RightDetached) return false;
+            BindViews(force: true);
+            return true;
+        }
         public void Initialize(CharacterRoot root)
         {
             if(owner!=null)owner.ActionObserved-=OnAction;
@@ -62,10 +100,12 @@ namespace Ossastra.Characters
             if(abilities.TryGetHandPresentation(false,out var leftId,out _,out _)&&leftId==id)left?.Capture(id);
             if(abilities.TryGetHandPresentation(true,out var rightId,out _,out _)&&rightId==id)right?.Capture(id);
         }
-        private void BindViews()
+        private void BindViews(bool force = false)
         {
-            if(body?.Skeleton==null||equipment==null)return;
-            left?.Bind(equipment.LeftDefinition,body,owner.Definition?.rigProfile);right?.Bind(equipment.RightDefinition,body,owner.Definition?.rigProfile);
+            if (body?.Skeleton == null || equipment == null) return;
+            var rig = owner.Definition?.rigProfile;
+            left?.Bind(equipment.LeftDefinition, body, rig, equipment.State?.LeftInstanceId, force);
+            right?.Bind(equipment.RightDefinition, body, rig, equipment.State?.RightInstanceId, force);
         }
         public void TickPresentation()
         {
@@ -91,6 +131,15 @@ namespace Ossastra.Characters
             private readonly Dictionary<A.EAnimationLogicState,A.CharacterAnimationPlan> capturedPlans=new Dictionary<A.EAnimationLogicState,A.CharacterAnimationPlan>();
             private int bindingGeneration;
             private EquipmentDefinitionSO definition;
+            private string instanceId;
+            private GameObject boundPrefab;
+            private Guid detachedAction;
+            private Spine.Slot[] hiddenSlots = Array.Empty<Spine.Slot>();
+            private Spine.SlotPose[] hiddenPoses = Array.Empty<Spine.SlotPose>();
+            private float[] hiddenAlphas = Array.Empty<float>();
+            private bool hideHooks;
+            public WeaponPresentationRoot Weapon { get; private set; }
+            public bool IsDetached => detachedAction != Guid.Empty;
             private EquipmentSpinePresentationSO profile;
             private EquipmentAnimationCatalog catalog,capturedCatalog;
             private SkeletonAnimation body;
@@ -119,15 +168,34 @@ namespace Ossastra.Characters
             public string AnchorBone=>bodyBone?.Data.Name;
             public string Status {get;private set;}="无Spine配置";
             public SlotView(string name,bool main){objectName=name;this.main=main;}
-            public void Bind(EquipmentDefinitionSO next,SkeletonAnimation nextBody,CharacterRigProfileSO nextRig)
+            public void Bind(EquipmentDefinitionSO next, SkeletonAnimation nextBody, CharacterRigProfileSO nextRig, string nextInstance, bool force)
             {
-                var nextProfile=next==null?null:next.spinePresentation;
-                if(definition==next&&profile==nextProfile&&rigProfile==nextRig&&profileVersion==(nextProfile?.contentVersion??0)&&rigVersion==(nextRig?.contentVersion??0)&&ReferenceEquals(boundBody,nextBody.Skeleton))return;
-                Dispose();definition=next;profile=nextProfile;body=nextBody;boundBody=nextBody.Skeleton;rigProfile=nextRig;profileVersion=profile?.contentVersion??0;rigVersion=nextRig?.contentVersion??0;
+                var nextProfile = next == null ? null : next.spinePresentation;
+                var nextPrefab = nextProfile == null ? null : nextProfile.weaponPrefab;
+                bool sameOwner = definition == next && instanceId == nextInstance && ReferenceEquals(boundBody, nextBody.Skeleton);
+                // Rebinding changed author settings never replaces the model during an active flight.
+                if (sameOwner && IsDetached && Weapon != null) return;
+                if (!force && sameOwner && profile == nextProfile && boundPrefab == nextPrefab && rigProfile == nextRig &&
+                    profileVersion == (nextProfile?.contentVersion ?? 0) && rigVersion == (nextRig?.contentVersion ?? 0)) return;
+                Dispose();
+                definition = next;
+                instanceId = nextInstance;
+                profile = nextProfile;
+                boundPrefab = nextPrefab;
+                body = nextBody;
+                boundBody = nextBody.Skeleton;
+                rigProfile = nextRig;
+                profileVersion = profile?.contentVersion ?? 0;
+                rigVersion = nextRig?.contentVersion ?? 0;
                 capturedCatalog=null;capturedExecution=Guid.Empty;playback=new PlaybackIdentity();
                 if(profile==null){Status="无Spine配置（旧表现路径）";return;}
                 try
                 {
+                    if (boundPrefab != null)
+                    {
+                        BindPrefab();
+                        return;
+                    }
                     catalog=profile.Freeze(body.Skeleton.Data,rigProfile);
                     socket=string.IsNullOrEmpty(profile.semanticSocketId)?null:rigProfile.Resolve(profile.semanticSocketId,body.Skeleton.Data);
                     socketRoute=string.IsNullOrEmpty(profile.semanticSocketId)?null:rigProfile.CompileRoute(profile.semanticSocketId,body.Skeleton.Data);
@@ -151,7 +219,7 @@ namespace Ossastra.Characters
             }
             public void Capture(Guid actionId)
             {
-                if(profile==null||body==null)return;
+                if(profile==null||body==null||boundPrefab!=null)return;
                 try{capturedCatalog=profile.Freeze(body.Skeleton.Data,rigProfile);capturedExecution=actionId;}
                 catch(Exception e){Status="冻结映射失败："+e.Message;Hide();}
                 capturedPlans.Clear();
@@ -160,6 +228,17 @@ namespace Ossastra.Characters
             }
             public void Present(CharacterRoot root,ICharacterAnimationStateView view,float delta,bool visible)
             {
+                if (Weapon != null)
+                {
+                    if (!visible)
+                    {
+                        Hide();
+                        return;
+                    }
+                    if (!IsDetached) PresentPrefab();
+                    else ApplyBodyMask();
+                    return;
+                }
                 if(Animation==null||bodyBone==null||grip==null)return;
                 if(socketRoute!=null)
                 {
@@ -230,6 +309,144 @@ namespace Ossastra.Characters
                 if(bodyRenderer!=null){meshRenderer.sortingLayerID=bodyRenderer.sortingLayerID;meshRenderer.sortingOrder=bodyRenderer.sortingOrder+sortingOffset;}
                 Status="独立Spine / "+Animation.AnimationState.GetTrack(0)?.Animation?.Name;
             }
+            private void BindPrefab()
+            {
+                socketRoute = profile.CompilePrefabMount(boundBody.Data, rigProfile);
+                direction = body.GetComponent<CharacterDirectionPresentation>();
+                bodyRenderer = body.GetComponent<Renderer>();
+                offset = profile.localOffset;
+                scale = profile.localScale;
+                rotation = profile.rotationOffset;
+                sortingOffset = profile.sortingOrderOffset;
+                followRotation = profile.followBoneRotation;
+                slotColor = profile.followSlotColor;
+                slotVisibility = profile.followSlotAttachmentVisibility;
+
+                var instance = UnityEngine.Object.Instantiate(boundPrefab, body.transform, false);
+                instance.name = objectName + " [" + boundPrefab.name + "]";
+                Weapon = instance.GetComponent<WeaponPresentationRoot>();
+                Weapon.InitializeStaticPose();
+                Animation = Weapon.primarySkeleton;
+                hiddenSlots = (Weapon.hiddenBodySlots ?? Array.Empty<string>()).Select(boundBody.FindSlot).ToArray();
+                hiddenPoses = new Spine.SlotPose[hiddenSlots.Length];
+                hiddenAlphas = new float[hiddenSlots.Length];
+                if (hiddenSlots.Length > 0)
+                {
+                    body.BeforeApply += RestoreBeforeApply;
+                    body.OnMeshAndMaterialsUpdated += RestoreAfterMesh;
+                    hideHooks = true;
+                }
+                foreach (Renderer renderer in Weapon.managedRenderers)
+                    Ossastra.SceneVisibility.Rooms.RoomPresentationBinding.Attach(renderer, Weapon.visualRoot.position,
+                        false, Weapon.visualRoot, environmentRole: 2);
+                PresentPrefab();
+            }
+
+            private bool PresentPrefab()
+            {
+                if (Weapon == null || body == null || body.Skeleton == null) return false;
+                var track = body.AnimationState.GetTrack(0);
+                float normalized = track?.Animation == null || track.Animation.Duration <= 0f
+                    ? 0f : Mathf.Clamp01(track.TrackTime / track.Animation.Duration);
+                socket = socketRoute.Select(direction?.FaceId, track?.Animation?.Name, normalized);
+                bodyBone = body.Skeleton.Bones.Items[socket.BoneIndex];
+                bodySlot = socket.SlotIndex < 0 ? null : body.Skeleton.Slots.Items[socket.SlotIndex];
+
+                var slotPose = bodySlot?.AppliedPose;
+                Color tint = slotColor && slotPose != null ? slotPose.GetColor() : Color.white;
+                bool visible = tint.a > 0f && (!slotVisibility || slotPose == null || slotPose.Attachment != null) &&
+                    (direction == null || direction.IsAnchorVisible(bodyBone));
+                Weapon.ShowHeld(visible, tint * body.Skeleton.GetColor());
+
+                var pose = bodyBone.AppliedPose;
+                float signX = Mathf.Sign(body.Skeleton.ScaleX);
+                float signedY = pose.A * pose.D - pose.B * pose.C < 0f ? -1f : 1f;
+                Vector3 size = followRotation ? new Vector3(scale, signedY * scale, 1f)
+                    : new Vector3(signX * scale, Mathf.Sign(body.Skeleton.ScaleY) * scale, 1f);
+                Vector3 anchor = socket.Position(pose) + new Vector3(offset.x * signX, offset.y, offset.z);
+                Weapon.Mount(body.transform, anchor, (followRotation ? socket.Rotation(pose) : 0f) + rotation, size);
+                Weapon.Sort(bodyRenderer, sortingOffset);
+                GripError = Vector3.Distance(Weapon.GripWorldPosition, body.transform.TransformPoint(anchor));
+                Status = "武器预制体 / " + boundPrefab.name + " / " + AnchorBone;
+                ApplyBodyMask();
+                return true;
+            }
+
+            public bool TryDetach(Guid actionId, out WeaponPresentationRoot weapon)
+            {
+                weapon = null;
+                if (IsDetached || Weapon == null || !PresentPrefab()) return false;
+                Weapon.ShowHeld(true, body.Skeleton.GetColor());
+                detachedAction = actionId;
+                ExecutionId = actionId;
+                // Same instance/meshes. Detaching the container preserves pose and removes the moving character parent.
+                Weapon.transform.SetParent(null, true);
+                Status = "武器预制体 / 离手";
+                weapon = Weapon;
+                return true;
+            }
+
+            public bool Owns(Guid actionId, WeaponPresentationRoot weapon)
+                => actionId != Guid.Empty && actionId == detachedAction && Weapon != null && Weapon == weapon;
+
+            public bool IsInstance(EquipmentDefinitionSO currentDefinition, string currentInstance)
+                => definition == currentDefinition && instanceId == currentInstance;
+
+            public void Reattach()
+            {
+                detachedAction = Guid.Empty;
+                ExecutionId = Guid.Empty;
+                if (Weapon == null || body == null) return;
+                Weapon.transform.SetParent(body.transform, false);
+                PresentPrefab();
+            }
+
+            public void AppendRenderers(List<Renderer> target)
+            {
+                if (Weapon != null)
+                {
+                    foreach (Renderer renderer in Weapon.managedRenderers)
+                        if (renderer != null) target.Add(renderer);
+                }
+                else if (meshRenderer != null) target.Add(meshRenderer);
+            }
+
+            private void ApplyBodyMask()
+            {
+                RestoreBodyMask();
+                for (int i = 0; i < hiddenSlots.Length; i++)
+                {
+                    var pose = hiddenSlots[i].AppliedPose;
+                    var attachment = body.Skeleton.GetAttachment(hiddenSlots[i].Data.Index, Weapon.hiddenBodyAttachments[i]);
+                    if (attachment == null || !ReferenceEquals(pose.Attachment, attachment)) continue;
+                    Color color = pose.GetColor();
+                    if (color.a <= 0f) continue;
+                    hiddenPoses[i] = pose;
+                    hiddenAlphas[i] = color.a;
+                    color.a = 0f;
+                    pose.SetColor(color);
+                }
+            }
+
+            private void RestoreBeforeApply(ISkeletonAnimation _) => RestoreBodyMask();
+            private void RestoreAfterMesh(ISkeletonRenderer _) => RestoreBodyMask();
+
+            private void RestoreBodyMask()
+            {
+                for (int i = 0; i < hiddenPoses.Length; i++)
+                {
+                    var pose = hiddenPoses[i];
+                    if (pose == null) continue;
+                    Color color = pose.GetColor();
+                    if (color.a == 0f)
+                    {
+                        color.a = hiddenAlphas[i];
+                        pose.SetColor(color);
+                    }
+                    hiddenPoses[i] = null;
+                }
+            }
+
             private static A.EAnimationLogicState Logic(AnimationSemantic semantic)
             {
                 switch(semantic){case AnimationSemantic.Move:return A.EAnimationLogicState.Jog;case AnimationSemantic.Guard:return A.EAnimationLogicState.Guard;
@@ -237,11 +454,44 @@ namespace Ossastra.Characters
                     case AnimationSemantic.PostureBroken:return A.EAnimationLogicState.Stagger;case AnimationSemantic.Death:return A.EAnimationLogicState.Death;
                     case AnimationSemantic.BasicAttack:case AnimationSemantic.BasicAttackSecond:return A.EAnimationLogicState.Ability;default:return A.EAnimationLogicState.Idle;}
             }
-            public void Hide(){if(meshRenderer!=null)meshRenderer.enabled=false;composer?.ClearAllIntents();handle?.ClearAll();}
+            public void Hide()
+            {
+                RestoreBodyMask();
+                if (IsDetached) Reattach();
+                RestoreBodyMask();
+                Weapon?.HideAll();
+                if (meshRenderer != null) meshRenderer.enabled = false;
+                composer?.ClearAllIntents();
+                handle?.ClearAll();
+            }
+
             public void Dispose()
             {
-                if(Animation!=null){Animation.gameObject.SetActive(false);UnityEngine.Object.Destroy(Animation.gameObject);}
+                RestoreBodyMask();
+                if (hideHooks && body != null)
+                {
+                    body.BeforeApply -= RestoreBeforeApply;
+                    body.OnMeshAndMaterialsUpdated -= RestoreAfterMesh;
+                }
+                hideHooks = false;
+                hiddenSlots = Array.Empty<Spine.Slot>();
+                hiddenPoses = Array.Empty<Spine.SlotPose>();
+                hiddenAlphas = Array.Empty<float>();
+                var obsolete = Weapon != null ? Weapon.gameObject : Animation != null ? Animation.gameObject : null;
+                if (obsolete != null)
+                {
+                    obsolete.SetActive(false);
+                    UnityEngine.Object.Destroy(obsolete);
+                }
+                Weapon = null;
+                detachedAction = Guid.Empty;
+                ExecutionId = Guid.Empty;
+                ReplayId = Guid.Empty;
+                GripError = 0f;
                 Animation=null;spineRenderer=null;meshRenderer=null;bodyBone=null;grip=null;bodySlot=null;socket=null;socketRoute=null;direction=null;
+                handle = null;
+                composer = null;
+                config = null;
             }
         }
     }

@@ -43,7 +43,7 @@ namespace Ossastra.Combat
             public DeliveryParameters config;
             public AttackRelease release;
             public CombatContactGeometry Geometry;
-            public Vector3 origin,landing,position,direction;
+            public Vector3 origin,landing,startPosition,position,direction;
             public float elapsed;
             public int emittedFrame;
             public Func<bool> valid;
@@ -81,7 +81,7 @@ namespace Ossastra.Combat
         public int InFlightCount=>flights.Count;
         public int ResolvedCount {get;private set;}
         public bool Emit(CombatVitals source,Guid parent,int index,DeliveryParameters config,int damage,float posture,Vector3 origin,Vector3 direction,Vector3 landing,Func<bool> valid,Action<IReadOnlyList<HitOutcome>> resolved,Sprite sprite=null,float scale=.25f,double reclaimBudget=.05,double reclaimRate=.5,int basicAttackStage=0,AttackHitStop hitStop=default,string channel=null,Action<AttackRelease,string> bindRelease=null,
-            AttackRelease preparedRelease=null,Action<Vector3> flightPosition=null)
+            AttackRelease preparedRelease=null,Action<Vector3> flightPosition=null,Vector3? explicitFlightOrigin=null)
         {
             if(source==null||!source.IsAvailable||parent==Guid.Empty||!activeParents.Contains(parent)||index<0||damage<=0||config==null||valid==null||!valid())return false;
             // 已接受普通动作可直接提交它的动画释放事实；拒绝错配身份及瞬时释放被冒用为持续窗口。
@@ -96,9 +96,10 @@ namespace Ossastra.Combat
             var release=preparedRelease??(config.mode==DeliveryMode.Sector&&config.activeDuration>0?
                 AttackRelease.ForContactWindow(parent,index,source.Health.Id,damage,posture,reclaimBudget,reclaimRate,hitStop):
                 AttackRelease.ForEmission(parent,index,source.Health.Id,damage,posture,reclaimBudget,reclaimRate,hitStop));
+            var startPosition=explicitFlightOrigin??origin+Vector3.up*.8f;
             var flight=new Flight{source=source,parent=parent,config=frozen,
                 Geometry=new CombatContactGeometry(plane,origin,travelDirection,travelDirection,basicAttackStage),release=release,
-                origin=origin,landing=landing,direction=travelDirection.normalized,position=origin+Vector3.up*.8f,
+                origin=origin,landing=landing,direction=travelDirection.normalized,startPosition=startPosition,position=startPosition,
                 valid=valid,resolved=resolved,emittedFrame=Time.frameCount,channel=channel,flightPosition=flightPosition};
             // 取得本次真实释放身份后绑定招式快照；同步射线与扇区可能在本帧立即返回命中。
             bindRelease?.Invoke(flight.release, channel);
@@ -166,7 +167,7 @@ namespace Ossastra.Combat
                 var t=Mathf.Clamp01(f.elapsed/f.config.flightTime);
                 var travel=Mathf.Max(0,Mathf.Min(f.config.range,f.elapsed*f.config.speed)-Mathf.Min(f.config.range,previousElapsed*f.config.speed));
                 var next=f.config.mode==DeliveryMode.Projectile?f.position+f.direction*travel:
-                    Vector3.Lerp(f.origin+Vector3.up*.8f,f.landing,t)+Vector3.up*(Mathf.Sin(t*Mathf.PI)*f.config.arcHeight);
+                    Vector3.Lerp(f.startPosition,f.landing,t)+Vector3.up*(Mathf.Sin(t*Mathf.PI)*f.config.arcHeight);
                 // RayLandingArc明确沿源组合合同：先验直线落点，弧线仅表现；Parabolic才逐段实际碰撞。
                 var hit=f.config.mode==DeliveryMode.RayLandingArc?(RaycastHit?)null:FirstContact(f,f.position,next);
                 var expired=f.config.mode==DeliveryMode.Projectile?f.elapsed*f.config.speed>=f.config.range:t>=1;

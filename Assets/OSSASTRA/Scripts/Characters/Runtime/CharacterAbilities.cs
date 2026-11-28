@@ -475,7 +475,7 @@ namespace Ossastra.Characters
             reason=null;if(!isActiveAndEnabled)return true;
             foreach(var run in runs.Where(r=>!r.Ended))
             {
-                var mask=run.Context.definition.plan.Occupancy;
+                var mask=run.Context.definition.Occupancy;
                 if((kind==CharacterActionKind.Offhand||kind==CharacterActionKind.Guard||kind==CharacterActionKind.Support)&&(mask&AbilityOccupancy.OffHand)!=0)
                 {reason="offhand-occupied";return false;}
             }
@@ -531,6 +531,8 @@ namespace Ossastra.Characters
                 if (run.Context.isBasicBehavior && !run.Context.CanContinueBehavior)
                 {
                     CancelBasicBehavior(run, "接段资格失效或窗口已过期");
+                    if (run.Context.definition.executor.ControlsBasicPhases)
+                        owner.CancelOwnedMainAction(run.Context.id, "basic-behavior-invalid");
                     continue;
                 }
                 run.Tick(delta,Held(run));
@@ -571,7 +573,7 @@ namespace Ossastra.Characters
         }
 
         private bool EmitDelivery(AbilityRunContext context,AbilityEmission emission,DeliveryParameters delivery,string channel,
-            float posture, Action<Vector3> flightPosition)
+            float posture, Action<Vector3> flightPosition, Vector3? origin)
         {
             if (delivery == null || (context.isBasicBehavior && (context.FrozenBasicRelease == null || !context.CanContinueBehavior)) ||
                 !CommitSource(context)) return false;
@@ -598,7 +600,7 @@ namespace Ossastra.Characters
             // 实际投递可覆写定义模式（例如同一弹仓的普通弹与迫击弹），回调只读这次投递的冻结身份。
             var definitionId=context.definition.id;var sourceInstanceId=context.source.InstanceId;
             var requestSource=context.requestSource.ToString();var operation=context.operation.ToString();var deliveryMode=delivery.mode.ToString();
-            var releaseOrigin = owner.transform.position;
+            var releaseOrigin = origin ?? owner.transform.position;
             var emitted=deliveries.Emit(owner.Vitals,context.id,emission.Index,delivery,damage,posture,
                 releaseOrigin,direction,landing,()=>this!=null&&isActiveAndEnabled&&owner!=null&&owner.IsAlive&&owner.LifeGeneration==context.lifeGeneration &&
                     (!context.isBasicBehavior || (context.source.IsAvailable && context.CanContinueBehavior)),
@@ -607,7 +609,7 @@ namespace Ossastra.Characters
                         emission.Index,channel,deliveryMode,requestSource,operation));},context.projectileSprite,context.projectileScale,context.definition.reclaimBudget,context.definition.reclaimRate,
                 basicAttackStage: context.basicStage, hitStop: release?.HitStop ?? context.hitStop, channel: channel,
                 bindRelease: context.impactRun == null ? null : context.impactRun.Bind,
-                preparedRelease: release, flightPosition: flightPosition);
+                preparedRelease: release, flightPosition: flightPosition, explicitFlightOrigin: origin);
             if (emitted)
             {
                 EmittedCount++;

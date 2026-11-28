@@ -34,19 +34,24 @@ namespace Ossastra.Characters
         public readonly EffectSnapshot effects;
         public readonly ShotEnhancementSnapshot shot;
         public readonly AttackHitStop hitStop;
-        internal Func<AbilityRunContext,AbilityEmission,DeliveryParameters,string,float,Action<Vector3>,bool> deliveryPort;
+        internal Func<AbilityRunContext,AbilityEmission,DeliveryParameters,string,float,Action<Vector3>,Vector3?,bool> deliveryPort;
         internal Action<int,string,IReadOnlyList<HitOutcome>> onResolved;
         internal Action<Guid,string,Vector3> feedback;
         internal Func<AbilityRunContext,bool> commitSource;
         internal Func<bool> behaviorValid;
         internal Action<bool,string,CombatVitals> behaviorComplete;
         internal Action<string,CombatVitals,string> behaviorReport;
+        internal Func<ConfiguredActionSnapshot,bool> changeBasicPhase;
+        internal Func<bool> openBasicContinuation, finishBasicAction;
         internal bool isBasicBehavior;
         internal int basicStage;
         internal Action releaseDeferredDeliveries;
         public AttackRelease FrozenBasicRelease { get; internal set; }
         public Vector3 BasicReleaseDirection { get; internal set; }
         public bool CanContinueBehavior => behaviorValid?.Invoke() ?? true;
+        public bool TryChangeBasicPhase(ConfiguredActionSnapshot phase) => changeBasicPhase?.Invoke(phase) == true;
+        public bool OpenBasicContinuation() => openBasicContinuation?.Invoke() == true;
+        public bool FinishBasicAction() => finishBasicAction?.Invoke() == true;
         public void CompleteBehavior(bool succeeded, string reason, CombatVitals target = null) => behaviorComplete?.Invoke(succeeded, reason, target);
         public void ReportBehavior(string phase, CombatVitals target = null, string detail = null) => behaviorReport?.Invoke(phase, target, detail);
         public bool TryCommitSource()=>commitSource!=null&&commitSource(this);
@@ -55,7 +60,8 @@ namespace Ossastra.Characters
         public void Deliver(AbilityEmission emission,DeliveryParameters delivery,string channel,float posture=0)
             => TryDeliver(emission, delivery, channel, posture);
         public bool TryDeliver(AbilityEmission emission, DeliveryParameters delivery, string channel, float posture = 0,
-            Action<Vector3> flightPosition = null) => deliveryPort(this, emission, delivery, channel, posture, flightPosition);
+            Action<Vector3> flightPosition = null, Vector3? origin = null)
+            => deliveryPort(this, emission, delivery, channel, posture, flightPosition, origin);
         public double ModifiedCooldown=>effects.Cooldown(definition.effectRoot,definition.cooldown);
         public bool SourceCommitted {get;private set;}
         internal void MarkSourceCommitted(){SourceCommitted=true;}
@@ -87,6 +93,8 @@ namespace Ossastra.Characters
         public abstract void Tick(float delta,bool held);
         public virtual void OnResolved(int index,string channel,IReadOnlyList<HitOutcome> receipts) { }
         public virtual void OnActionFact(ActionFact fact) { }
+        public virtual void OnBasicMarker(ActionMarkerKind kind) { }
+        public virtual void OnBasicAnimationEvent(string name, int occurrence) { }
         public virtual void OnContact(CombatContactBatch batch) { }
         public virtual void Cancel(){Context.source.CancelReservation();Ended=true;}
         protected AbilityRun(AbilityRunContext context){Context=context;}

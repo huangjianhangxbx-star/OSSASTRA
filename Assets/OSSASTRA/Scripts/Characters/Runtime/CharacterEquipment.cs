@@ -45,7 +45,7 @@ namespace Ossastra.Characters
         {
             if(definition?.spinePresentation==null)return;
             var body=GetComponentInChildren<Spine.Unity.SkeletonAnimation>();
-            definition.spinePresentation.Freeze(body?.Skeleton?.Data,owner?.Definition?.rigProfile);
+            definition.spinePresentation.ValidateForBody(body?.Skeleton?.Data,owner?.Definition?.rigProfile);
         }
         public void Initialize(CharacterRoot root)
         {

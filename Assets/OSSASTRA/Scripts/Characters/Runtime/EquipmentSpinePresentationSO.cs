@@ -21,6 +21,8 @@ namespace Ossastra.Characters
     [CreateAssetMenu(menuName="OSSASTRA/Equipment/Spine Presentation")]
     public sealed class EquipmentSpinePresentationSO:ScriptableObject
     {
+        [Tooltip("独立武器 Prefab。指定后使用 Prefab 的模型和握持点，并以静态姿势显示。")]
+        public GameObject weaponPrefab;
         public SkeletonDataAsset skeletonData;
         [Tooltip("正式原式装备动画映射；旧animations只供未迁移资产读取。")]
         public Ossastra.CharacterAnimation.AnimationPlanMappingSO animationMap;
@@ -37,6 +39,33 @@ namespace Ossastra.Characters
         [TextArea] public string presentationEvidence;
         [Sirenix.OdinInspector.HideIf("@animationMap != null")]
         public EquipmentSpineAnimationBinding[] animations=Array.Empty<EquipmentSpineAnimationBinding>();
+        public void ValidateForBody(Spine.SkeletonData body, CharacterRigProfileSO rig = null)
+        {
+            if (weaponPrefab != null) CompilePrefabMount(body, rig);
+            else Freeze(body, rig);
+        }
+
+        internal RigSocketRoute CompilePrefabMount(Spine.SkeletonData body, CharacterRigProfileSO rig)
+        {
+            if (weaponPrefab == null || !weaponPrefab.TryGetComponent(out WeaponPresentationRoot weapon))
+                throw new ArgumentException(name + ".weaponPrefab 缺少根 WeaponPresentationRoot");
+            weapon.ValidatePresentation();
+            if (string.IsNullOrWhiteSpace(semanticSocketId) || rig == null || body == null)
+                throw new ArgumentException(name + ".semanticSocketId 需要角色 Rig 对应的明确挂点");
+            if (!Finite(localScale) || localScale <= 0f || !Finite(localOffset.x) ||
+                !Finite(localOffset.y) || !Finite(localOffset.z) || !Finite(rotationOffset))
+                throw new ArgumentException(name + ".mount transform invalid");
+
+            var route = rig.CompileRoute(semanticSocketId, body);
+            var fallback = rig.Resolve(semanticSocketId, body);
+            bool followsSlot = followSlotColor || followSlotAttachmentVisibility;
+            weapon.ValidateHiddenSlots(body, fallback.SlotName, followsSlot);
+            foreach (var variant in rig.variants ?? Array.Empty<RigSocketVariant>())
+                if (variant?.binding?.semanticSocketId == semanticSocketId)
+                    weapon.ValidateHiddenSlots(body, variant.binding.slotName, followsSlot);
+            return route;
+        }
+
         public EquipmentAnimationCatalog Freeze(Spine.SkeletonData body,CharacterRigProfileSO rig=null)
         {
             if(skeletonData==null)throw new ArgumentException(name+".skeletonData missing");
