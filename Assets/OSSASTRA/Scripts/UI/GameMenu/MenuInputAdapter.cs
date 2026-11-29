@@ -17,6 +17,9 @@ namespace Ossastra.UI.GameMenu
 
         [SerializeField] private InputAction previousPage = Button("MenuPreviousPage", "<Keyboard>/q", "<Gamepad>/leftShoulder");
         [SerializeField] private InputAction nextPage = Button("MenuNextPage", "<Keyboard>/e", "<Gamepad>/rightShoulder");
+        [Header("装备详情的展示角色 / 不改变实际控制权")]
+        [SerializeField] private InputAction previousCharacter = Button("MenuPreviousCharacter", "<Keyboard>/leftBracket");
+        [SerializeField] private InputAction nextCharacter = Button("MenuNextCharacter", "<Keyboard>/rightBracket");
         [SerializeField] private InputAction previousContext = Button("MenuPreviousContext", "<Keyboard>/1", "<Gamepad>/leftTrigger");
         [SerializeField] private InputAction nextContext = Button("MenuNextContext", "<Keyboard>/3", "<Gamepad>/rightTrigger");
         [SerializeField] private InputAction submit = Button("MenuSubmit", "<Keyboard>/enter", "<Keyboard>/numpadEnter", "<Gamepad>/buttonSouth");
@@ -120,6 +123,7 @@ namespace Ossastra.UI.GameMenu
             var opened = false;
             try
             {
+                boundMenu.BindPresentationParty(party);
                 opened = boundMenu.Open();
                 if (!opened) return;
                 SetMenuActions(true);
@@ -235,6 +239,14 @@ namespace Ossastra.UI.GameMenu
                 boundMenu.MovePage(step);
                 return;
             }
+            step = MenuCommandPolicy.SignedEdge(Pressed(previousCharacter), Pressed(nextCharacter));
+            if (step != 0)
+            {
+                UpdateDeviceHint(step < 0 ? previousCharacter : nextCharacter);
+                // 详情资格和转场重入由菜单的同一个请求入口判断，不借用玩法切控。
+                boundMenu.StepCharacter(step);
+                return;
+            }
             step = MenuCommandPolicy.SignedEdge(Pressed(previousContext), Pressed(nextContext));
             if (step != 0)
             {
@@ -281,6 +293,8 @@ namespace Ossastra.UI.GameMenu
         {
             yield return previousPage;
             yield return nextPage;
+            yield return previousCharacter;
+            yield return nextCharacter;
             yield return previousContext;
             yield return nextContext;
             yield return submit;

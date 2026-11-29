@@ -8,15 +8,26 @@ namespace Ossastra.UI.GameMenu
 {
     public static class GameMenuPages
     {
-        public static void Build(int page, RectTransform parent, GameMenuTheme theme)
+        private const string PresentationCharacterLabel = "Presentation character";
+
+        /// <summary>仅更新装备页展示身份；分类和标明样例的装备资料仍由原页面负责。</summary>
+        internal static void SetPresentationCharacter(RectTransform equipmentPage, bool partner)
+        {
+            if (equipmentPage == null) return;
+            var labelRoot = equipmentPage.Find(PresentationCharacterLabel);
+            if (labelRoot == null || !labelRoot.TryGetComponent<UnityEngine.UI.Text>(out var label)) return;
+            label.text = (partner ? "搭档" : "主角") + " · 装备展示（样例资料）";
+        }
+
+        public static void Build(int page, RectTransform parent, GameMenuTheme theme, bool useCharacterStage = false)
         {
             if (parent == null) throw new ArgumentNullException(nameof(parent));
             var view = new MenuPageBuilder(parent, theme);
             switch (page)
             {
-                case 0: Record(view); break;
+                case 0: Record(view, useCharacterStage); break;
                 case 1: SkillPage(view); break;
-                case 2: EquipmentPage(view); break;
+                case 2: EquipmentPage(view, useCharacterStage); break;
                 case 3: RelicPage(view); break;
                 case 4: CollectionPage(view); break;
                 case 5: InformationPage(view); break;
@@ -26,7 +37,7 @@ namespace Ossastra.UI.GameMenu
             view.Nav.RefreshFocus();
         }
 
-        private static void Record(MenuPageBuilder v)
+        private static void Record(MenuPageBuilder v, bool useCharacterStage)
         {
             var body = v.Body;
             v.Label(body, "Chapter label", "章节", 47, 171, 91, 51, 24);
@@ -47,11 +58,15 @@ namespace Ossastra.UI.GameMenu
                 v.Label(body, "Currency value", CurrencyValues[index], 282, y + 17, 166, 46, 28, TextColor, TextAnchor.MiddleRight);
             }
 
-            var hero = v.Art(body, "Record portrait composition", "page.record.hero", 454, 132, 952, 952);
-            if (!hero.enabled)
+            // 新舞台只在配置可用时接管中央人物；缺少配置的旧入口保留原来的静态肖像。
+            if (!useCharacterStage)
             {
-                v.Art(body, "Record back portrait", "page.record.hero.back", 545, 139, 470, 875);
-                v.Art(body, "Record front portrait", "page.record.hero.front", 825, 400, 382, 614);
+                var hero = v.Art(body, "Record portrait composition", "page.record.hero", 454, 132, 952, 952);
+                if (!hero.enabled)
+                {
+                    v.Art(body, "Record back portrait", "page.record.hero.back", 545, 139, 470, 875);
+                    v.Art(body, "Record front portrait", "page.record.hero.front", 825, 400, 382, 614);
+                }
             }
 
             const float panelX = 1320;
@@ -170,11 +185,21 @@ namespace Ossastra.UI.GameMenu
             Display(1);
         }
 
-        private static void EquipmentPage(MenuPageBuilder v)
+        private static void EquipmentPage(MenuPageBuilder v, bool useCharacterStage)
         {
             var body = v.Body;
             Locked(v);
-            var detail = new Detail(v, body, 1248, 173, 591, true);
+            v.Label(body, PresentationCharacterLabel, "主角 · 装备展示（样例资料）",
+                68, 183, 625, 38, 24, Muted);
+            var detail = useCharacterStage
+                ? new Detail(v, body, 1438, 212, 418, true)
+                : new Detail(v, body, 1248, 173, 591, true);
+            var controls = body;
+            if (useCharacterStage)
+            {
+                controls = Box(body, "Equipment controls", 25, 85, 1085, 968);
+                controls.localScale = Vector3.one * .71f;
+            }
             var views = new RectTransform[EquipmentTabs.Length];
             var focus = new Action[EquipmentTabs.Length];
             int current = 0;
@@ -192,9 +217,9 @@ namespace Ossastra.UI.GameMenu
             for (int index = 0; index < 4; index++)
             {
                 int availableTab = Mathf.Clamp(index - 1, 0, EquipmentTabs.Length - 1);
-                var mount = v.Slot(body, "Equipment mount " + (index + 1), null, "equipment", 86 + index * 159,
+                var mount = v.Slot(controls, "Equipment mount " + (index + 1), null, "equipment", 86 + index * 159,
                     251, 107, () => detail.Show(null));
-                v.Label(body, "Equipment mark", new[] { "◈", "L", "R", "○" }[index],
+                v.Label(controls, "Equipment mark", new[] { "◈", "L", "R", "○" }[index],
                     164 + index * 159, 223, 36, 27, 20, Muted, TextAnchor.MiddleCenter);
                 // Confirmation on the mount opens the matching read-only equipment category.
 
@@ -203,7 +228,7 @@ namespace Ossastra.UI.GameMenu
                 click.Clicked = () => { select(); Show(availableTab); };
             }
 
-            var attributes = Box(body, "Equipment attributes", 726, 136, 353, 341);
+            var attributes = Box(controls, "Equipment attributes", 726, useCharacterStage ? 197 : 136, 353, 341);
             Image(attributes, new Color32(14, 25, 28, 138));
             v.Rule(attributes, 5, 0, 343, Line, false);
             Stats(v, attributes, 25, 22, 277, 48);
@@ -212,7 +237,7 @@ namespace Ossastra.UI.GameMenu
             for (int i = 0; i < views.Length; i++)
             {
                 var category = i;
-                var group = Box(body, "Equipment category " + EquipmentTabs[i], 68, 613, 1009, 322);
+                var group = Box(controls, "Equipment category " + EquipmentTabs[i], 68, 613, 1009, 322);
                 views[i] = group;
                 for (int index = 0; index < Equipment[i].Length; index++)
                 {
@@ -226,7 +251,7 @@ namespace Ossastra.UI.GameMenu
                 }
             }
 
-            indicators = Tabs(v, body, EquipmentTabs, 62, 508, 984, Show);
+            indicators = Tabs(v, controls, EquipmentTabs, 62, 508, 984, Show);
             v.Nav.ChangeContext = delta => { Show(current + delta); return true; };
             Show(0);
         }

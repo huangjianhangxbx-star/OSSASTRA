@@ -1,9 +1,10 @@
 /*
  * 脚本：GameMenuRoot
- * 功能：管理七页表现、导航和可见状态，提供声音设置入口。
- * 边界：输入捕获属于 MenuInputAdapter。页面读取样例数据，不改写角色或世界。
+ * 功能：管理七页导航、双人总览和装备详情的表现提交，提供声音设置入口。
+ * 边界：输入捕获属于 MenuInputAdapter。角色选择只读取队伍身份和展示资产。
  */
 using System;
+using Ossastra.Characters;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -35,6 +36,15 @@ namespace Ossastra.UI.GameMenu
         [SerializeField] private RectTransform[] pageRoots = Array.Empty<RectTransform>();
         [SerializeField] private bool rememberLastPage = true;
         [SerializeField, Min(0f)] private float openingSeconds = .12f;
+        [SerializeField] private MenuCharacterPresentationProfile presentationProfile;
+        [SerializeField, Min(0f)] private float focusSeconds = .26f;
+        [SerializeField, Min(0f)] private float darkenSeconds = .08f;
+        [SerializeField, Min(0f)] private float blackSeconds = .05f;
+        [SerializeField, Min(0f)] private float revealSeconds = .16f;
+
+        private const int OverviewPage = 0;
+        private const int EquipmentPage = 2;
+        private const string PresentationResource = "GameMenu/CharacterPresentation";
 
         private readonly GameMenuPageNavigation[] pages = new GameMenuPageNavigation[7];
         private readonly Text[] tabLabels = new Text[7];
@@ -43,8 +53,26 @@ namespace Ossastra.UI.GameMenu
         private Text previousHint, nextHint, footerHint, closeHint;
         private Func<bool> saveAndReturn;
         private GameObject previousFocus;
+        private CharacterControlCoordinator party;
+        private readonly MenuDetailTransition detailTransition = new MenuDetailTransition();
+        private MenuCharacterStage characterStage;
+        private RectTransform legacyBackdrop;
+        private Image transitionCurtain, surface;
+        private Color surfaceColor;
+        private Text heroChoice, partnerChoice, equippedHands;
+        private Action focusHeroChoice, focusPartnerChoice;
+        private bool displayedPartner, showingTarget;
+        private string currentDetailActorId;
+        private static string lastDetailActorId;
         private bool built, externalOverlay = true, gamepad;
         private static GameMenuRoot displayedMenu;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetPresentationSession()
+        {
+            lastDetailActorId = null;
+            displayedMenu = null;
+        }
 
         // 调试面板的 OnGUI 在 Canvas 之后绘制，菜单期间只让出可视和指针范围。
         internal static bool IsDisplaying => displayedMenu != null && displayedMenu.IsOpen;
@@ -52,12 +80,16 @@ namespace Ossastra.UI.GameMenu
         public event Action AudioRequested;
         public event Action Closed;
         public void BindSaveAndReturn(Func<bool> action) => saveAndReturn = action;
+        internal void BindPresentationParty(CharacterControlCoordinator source) => party = source;
 
         public bool IsConfigured => theme != null && overlay != null && composition != null &&
             pageRoots != null && pageRoots.Length == pages.Length && Array.TrueForAll(pageRoots, page => page != null);
         public bool IsOpen { get; private set; }
         public bool OwnsGameplayInput => IsOpen;
         public int CurrentPage { get; private set; }
+
+        private bool HasCharacterStage => characterStage != null;
+        private bool CanNavigate => IsOpen && externalOverlay && !detailTransition.IsActive;
 
         private void Awake()
         {
@@ -67,7 +99,13 @@ namespace Ossastra.UI.GameMenu
         public bool Open()
         {
             if (!isActiveAndEnabled || IsOpen || !EnsureBuilt()) return false;
-            if (!rememberLastPage) CurrentPage = 0;
+            if (presentationProfile != null || !rememberLastPage) CurrentPage = OverviewPage;
+            if (presentationProfile != null)
+            {
+                characterStage = new MenuCharacterStage(composition, presentationProfile);
+                characterStage.Root.SetAsLastSibling();
+                characterStage.Root.SetSiblingIndex(legacyBackdrop.GetSiblingIndex() + 1);
+            }
             previousFocus = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
             IsOpen = true;
             displayedMenu = this;
@@ -83,6 +121,14 @@ namespace Ossastra.UI.GameMenu
             if (!IsOpen) return;
             IsOpen = false;
             if (displayedMenu == this) displayedMenu = null;
+            detailTransition.Cancel();
+            showingTarget = false;
+            currentDetailActorId = null;
+            SetCurtain(0f);
+            characterStage?.Dispose();
+            characterStage = null;
+            if (legacyBackdrop != null) legacyBackdrop.gameObject.SetActive(true);
+            if (surface != null) surface.color = surfaceColor;
             foreach (var page in pages)
                 if (page != null) page.ResetSession();
             if (overlay != null) overlay.gameObject.SetActive(false);
@@ -96,7 +142,17 @@ namespace Ossastra.UI.GameMenu
         {
             if (!IsOpen) return false;
             if (!externalOverlay) return false;
+            if (detailTransition.IsActive)
+            {
+                AbortDetailTransition();
+                return true;
+            }
             if (pages[CurrentPage] != null && pages[CurrentPage].Cancel()) return true;
+            if (HasCharacterStage && CurrentPage == EquipmentPage)
+            {
+                SelectPage(OverviewPage);
+                return true;
+            }
             Close();
             return true;
         }
@@ -106,72 +162,197 @@ namespace Ossastra.UI.GameMenu
             externalOverlay = visible;
             if (overlay == null) return;
             overlay.gameObject.SetActive(IsOpen && visible);
-            if (IsOpen && visible && built) pages[CurrentPage]?.RefreshFocus();
+            if (!IsOpen || !visible || !built) return;
+            if (!detailTransition.IsActive) pages[CurrentPage]?.RefreshFocus();
         }
 
         public void MovePage(int step)
         {
             if (!IsOpen || !externalOverlay) return;
-            SelectPage((CurrentPage + step % Titles.Length + Titles.Length) % Titles.Length);
+            int source = detailTransition.IsActive ? EquipmentPage : CurrentPage;
+            SelectPage((source + step % Titles.Length + Titles.Length) % Titles.Length);
         }
 
         public void Navigate(Vector2Int direction)
         {
-            if (IsOpen && externalOverlay) pages[CurrentPage]?.Step(direction);
+            if (CanNavigate) pages[CurrentPage]?.Step(direction);
         }
 
         public void Submit()
         {
-            if (IsOpen && externalOverlay) pages[CurrentPage]?.Submit();
+            if (CanNavigate) pages[CurrentPage]?.Submit();
         }
 
         public void ChangeContext(int step)
         {
-            if (!IsOpen || !externalOverlay) return;
+            if (!CanNavigate) return;
             if (step < 0) pages[CurrentPage]?.PreviousContext();
             else if (step > 0) pages[CurrentPage]?.NextContext();
         }
 
         public void Auxiliary(string command)
         {
-            if (IsOpen && externalOverlay) pages[CurrentPage]?.Auxiliary(command);
+            if (CanNavigate) pages[CurrentPage]?.Auxiliary(command);
         }
 
         public void SetDevice(bool useGamepad)
         {
             if (gamepad == useGamepad) return;
             gamepad = useGamepad;
-            if (built) UpdateHints();
+            if (built) UpdateHints(showingTarget ? EquipmentPage : CurrentPage);
         }
 
         private void SelectPage(int index)
         {
-            if (!IsOpen || !externalOverlay || index == CurrentPage) return;
+            if (!IsOpen || !externalOverlay) return;
+            if (detailTransition.IsActive)
+            {
+                if (index == EquipmentPage) return;
+                AbortDetailTransition();
+            }
+            if (index == CurrentPage) return;
+            if (HasCharacterStage && index == EquipmentPage)
+            {
+                bool partner = HasPartner() && string.Equals(lastDetailActorId, presentationProfile.partnerActorId,
+                    StringComparison.Ordinal);
+                StartDetailTransition(partner, CurrentPage == OverviewPage);
+                return;
+            }
             CurrentPage = index;
             ShowPage();
         }
 
-        private void ShowPage()
+        internal bool StepCharacter(int direction)
         {
+            if (direction == 0) return false;
+            return RequestCharacter(!displayedPartner);
+        }
+
+        private bool RequestCharacter(bool partner)
+        {
+            if (!CanNavigate || !HasCharacterStage || CurrentPage != EquipmentPage ||
+                partner == displayedPartner || (partner && !HasPartner()))
+                return false;
+            StartDetailTransition(partner, zoom: false);
+            return true;
+        }
+
+        private bool HasPartner()
+            => ResolvePresentationActor(presentationProfile != null ? presentationProfile.partnerActorId : null) != null;
+
+        private Ossastra.Characters.CharacterRoot ResolvePresentationActor(string actorId)
+        {
+            if (party == null || string.IsNullOrWhiteSpace(actorId)) return null;
+            foreach (var member in party.Characters)
+                if (member != null && member.gameObject.activeInHierarchy &&
+                    member.gameObject.scene == gameObject.scene &&
+                    string.Equals(member.ActorId, actorId, StringComparison.Ordinal))
+                    return member;
+            return null;
+        }
+
+        private void StartDetailTransition(bool partner, bool zoom)
+        {
+            showingTarget = false;
+            detailTransition.Begin(partner, zoom, focusSeconds, darkenSeconds, blackSeconds, revealSeconds);
+        }
+
+        private void AbortDetailTransition()
+        {
+            detailTransition.Cancel();
+            showingTarget = false;
+            SetCurtain(0f);
+            ShowPage();
+        }
+
+        private void UpdateTransition(float delta)
+        {
+            if (!detailTransition.IsActive) return;
+            if (detailTransition.Partner && !HasPartner())
+            {
+                AbortDetailTransition();
+                return;
+            }
+            detailTransition.Tick(delta);
+            SetCurtain(detailTransition.Blackout);
+            if (CurrentPage == OverviewPage && !showingTarget)
+                characterStage.SetZoom(detailTransition.Partner, detailTransition.Zoom);
+
+            // 黑幕下只预览目标，显现完成才提交页签和本次应用的角色记忆。
+            if (!showingTarget && detailTransition.PresentsDetail)
+            {
+                showingTarget = true;
+                PresentPage(EquipmentPage, detailTransition.Partner, restoreFocus: false);
+            }
+            if (detailTransition.IsActive) return;
+            CurrentPage = EquipmentPage;
+            currentDetailActorId = detailTransition.Partner ? presentationProfile.partnerActorId : presentationProfile.protagonistActorId;
+            lastDetailActorId = currentDetailActorId;
+            showingTarget = false;
+            ShowPage();
+            if (displayedPartner) focusPartnerChoice?.Invoke();
+            else focusHeroChoice?.Invoke();
+        }
+
+        private void SetCurtain(float alpha)
+        {
+            if (transitionCurtain == null) return;
+            transitionCurtain.color = new Color(0f, 0f, 0f, alpha);
+            transitionCurtain.raycastTarget = detailTransition.IsActive && alpha > 0f;
+        }
+
+        private void ShowPage() => PresentPage(CurrentPage,
+            HasCharacterStage && HasPartner() && string.Equals(currentDetailActorId,
+                presentationProfile.partnerActorId, StringComparison.Ordinal), restoreFocus: true);
+
+        private void PresentPage(int index, bool partner, bool restoreFocus)
+        {
+            bool stagePage = HasCharacterStage && (index == OverviewPage || index == EquipmentPage);
+            legacyBackdrop.gameObject.SetActive(!stagePage);
+            if (surface != null) surface.color = stagePage ? Color.black : surfaceColor;
+            if (HasCharacterStage)
+            {
+                characterStage.SetVisible(stagePage);
+                if (index == OverviewPage) characterStage.ShowOverview(HasPartner());
+                else if (index == EquipmentPage) characterStage.ShowDetail(partner);
+            }
+            displayedPartner = partner;
+            if (heroChoice != null)
+            {
+                heroChoice.color = partner ? theme.Text : theme.Accent;
+                partnerChoice.color = partner ? theme.Accent : theme.Text;
+                partnerChoice.transform.parent.gameObject.SetActive(HasPartner());
+                if (index == EquipmentPage)
+                {
+                    GameMenuPages.SetPresentationCharacter(pageRoots[EquipmentPage], partner);
+                    var actor = ResolvePresentationActor(partner ? presentationProfile.partnerActorId : presentationProfile.protagonistActorId);
+                    var equipment = actor != null ? actor.GetComponent<CharacterEquipment>() : null;
+                    equippedHands.text = equipment == null ? "" :
+                        "当前装备    主手 " + (equipment.RightDefinition?.displayName ?? "空") +
+                        "    副手 " + (equipment.LeftDefinition?.displayName ?? "空");
+                }
+            }
             for (int i = 0; i < Titles.Length; i++)
             {
-                bool current = i == CurrentPage;
+                bool current = i == index;
                 pageRoots[i].gameObject.SetActive(current);
                 tabLabels[i].color = current ? theme.Text : theme.Muted;
                 nodes[i].sprite = theme.Get(current ? "tabs.diamond" : "tabs.inactive") ?? theme.Get("tabs.diamond");
                 nodes[i].color = current ? theme.Accent : theme.Muted;
                 tabLights[i].gameObject.SetActive(current);
             }
-            UpdateHints();
-            pages[CurrentPage]?.RefreshFocus();
+            UpdateHints(index);
+            if (restoreFocus) pages[index]?.RefreshFocus();
         }
 
-        private void UpdateHints()
+        private void UpdateHints(int index)
         {
             SetKeySprite(previousHint, gamepad ? "key.lb" : "key.q", gamepad ? "LB" : "Q");
             SetKeySprite(nextHint, gamepad ? "key.rb" : "key.e", gamepad ? "RB" : "E");
             closeHint.text = gamepad ? "B   返回" : "Esc   返回";
-            footerHint.text = gamepad ? PadDirections[CurrentPage] : Directions[CurrentPage];
+            footerHint.text = gamepad ? PadDirections[index] : Directions[index];
+            if (!gamepad && index == EquipmentPage && HasCharacterStage && HasPartner())
+                footerHint.text += "    [ / ]  角色";
         }
 
         private void SetKeySprite(Text label, string key, string fallback)
@@ -187,6 +368,8 @@ namespace Ossastra.UI.GameMenu
             if (!IsOpen || !externalOverlay || overlay == null) return;
             overlay.alpha = openingSeconds <= 0f ? 1f :
                 Mathf.MoveTowards(overlay.alpha, 1f, Time.unscaledDeltaTime / openingSeconds);
+            UpdateTransition(Time.unscaledDeltaTime);
+            characterStage?.Tick(Time.unscaledTime);
             Image light = tabLights[CurrentPage];
             if (light != null)
             {
@@ -205,12 +388,15 @@ namespace Ossastra.UI.GameMenu
                 return false;
             foreach (var root in pageRoots)
                 if (root == null) return false;
+            if (presentationProfile == null)
+                presentationProfile = Resources.Load<MenuCharacterPresentationProfile>(PresentationResource);
             BuildShell();
             for (int i = 0; i < Titles.Length; i++)
             {
-                GameMenuPages.Build(i, pageRoots[i], theme);
+                GameMenuPages.Build(i, pageRoots[i], theme, presentationProfile != null);
                 pages[i] = pageRoots[i].GetComponent<GameMenuPageNavigation>();
             }
+            if (presentationProfile != null) BuildCharacterPresentationControls();
             built = true;
             return true;
         }
@@ -219,6 +405,7 @@ namespace Ossastra.UI.GameMenu
         {
             var bg = NewRect("Backdrop layers", composition, 0, 0, 1920, 1080);
             bg.SetAsFirstSibling();
+            legacyBackdrop = bg;
             Sprite art = theme.Get("background.base");
             Sprite lines = theme.Get("background.lines");
             Sprite vignette = theme.Get("background.vignette");
@@ -269,6 +456,37 @@ namespace Ossastra.UI.GameMenu
             closeHint = ClickableLabel(footer, "Close", 1715, 8, 153, 38, "", () => Cancel(), theme.Text);
             footerHint = Label(footer, "Context shortcuts", 425, 6, 1279, 40, "", 23, theme.Text);
             footerHint.alignment = TextAnchor.MiddleRight;
+        }
+
+        private void BuildCharacterPresentationControls()
+        {
+            surface = overlay.GetComponent<Image>();
+            if (surface != null) surfaceColor = surface.color;
+            var equipment = pageRoots[EquipmentPage];
+            heroChoice = ClickableLabel(equipment, "Protagonist choice", 754, 117, 194, 49, "主角",
+                () => RequestCharacter(false), theme.Accent);
+            partnerChoice = ClickableLabel(equipment, "Partner choice", 972, 117, 194, 49, "芙蕾茜娅",
+                () => RequestCharacter(true), theme.Text);
+            equippedHands = Label(equipment, "Equipped hands", 68, 355, 505, 48, "", 22, theme.Text);
+            equippedHands.alignment = TextAnchor.MiddleLeft;
+            focusHeroChoice = RegisterChoice(heroChoice, false);
+            focusPartnerChoice = RegisterChoice(partnerChoice, true);
+
+            transitionCurtain = Draw(overlay.transform as RectTransform, "Character detail blackout",
+                0, 0, 1920, 1080, null, Color.clear);
+            var rect = transitionCurtain.rectTransform;
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+            rect.SetAsLastSibling();
+        }
+
+        private Action RegisterChoice(Text label, bool partner)
+        {
+            var root = (RectTransform)label.transform.parent;
+            var focus = Draw(root, "Focus", 4, 46, 186, 2, null, theme.Accent);
+            return pages[EquipmentPage].Add(root, focus.gameObject, null, () => RequestCharacter(partner));
         }
 
         private Text Key(RectTransform parent, string name, float x, float y, int step)
@@ -335,3 +553,4 @@ namespace Ossastra.UI.GameMenu
         }
     }
 }
+
