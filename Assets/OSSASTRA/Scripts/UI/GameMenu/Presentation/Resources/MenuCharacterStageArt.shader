@@ -56,6 +56,42 @@ Shader "Hidden/Ossastra/UI/Menu Character Stage Art"
                 return output;
             }
 
+            float CloudHash(float2 cell)
+            {
+                float2 value = frac(cell * float2(0.1031, 0.0973));
+                value += dot(value, value.yx + 33.33);
+                return frac((value.x + value.y) * value.x);
+            }
+
+            float CloudNoise(float2 coordinate)
+            {
+                float2 cell = floor(coordinate);
+                float2 blend = frac(coordinate);
+                blend = blend * blend * (3.0 - 2.0 * blend);
+                float bottom = lerp(CloudHash(cell), CloudHash(cell + float2(1.0, 0.0)), blend.x);
+                float top = lerp(CloudHash(cell + float2(0.0, 1.0)),
+                    CloudHash(cell + float2(1.0, 1.0)), blend.x);
+                return lerp(bottom, top, blend.y);
+            }
+
+            float CurtainDensity(float2 uv)
+            {
+                float density = saturate(_StageShape.x);
+                // 遮挡及散尽的端点由时间轴明确给出，不依赖噪声有没有碰到阈值。
+                if (density <= 0.0) return 0.0;
+                if (density >= 1.0) return 1.0;
+
+                float time = _StageShape.y;
+                float softness = clamp(_StageShape.z, 0.025, 0.2);
+                float2 coordinate = uv * float2(8.0, 4.5);
+                float coarse = CloudNoise(coordinate + float2(time * 0.21, -time * 0.14));
+                float fine = CloudNoise(coordinate * 2.3 + float2(-time * 0.29, time * 0.20) + 13.0);
+                float sides = smoothstep(0.02, 0.92, abs(uv.x - 0.5) * 2.0);
+                float field = 0.19 + (1.0 - sides) * 0.56 + (coarse * 0.8 + fine * 0.2 - 0.5) * 0.31;
+                float threshold = lerp(-softness, 1.0 + softness, density);
+                return smoothstep(field - softness, field + softness, threshold);
+            }
+
             half4 Pixel(Varyings input) : SV_Target
             {
                 half4 color = (tex2D(_MainTex, input.uv) + _TextureSampleAdd) * input.color;
@@ -80,24 +116,7 @@ Shader "Hidden/Ossastra/UI/Menu Character Stage Art"
                 }
                 else
                 {
-                    // 固定的折线轮廓随开口展开，不逐帧随机，避免边缘抖动。
-                    // x 为显现进度，y 为边缘软化，z 为破石切口幅度。
-                    float progress = saturate(_StageShape.x);
-                    float feather = max(_StageShape.y, 0.0001);
-                    float amount = max(_StageShape.z, 0.0);
-                    float sideSeed = input.uv.x < 0.5 ? 11.0 : 47.0;
-                    float row = input.uv.y * 18.0;
-                    float rowIndex = floor(row);
-                    float first = frac(sin((rowIndex + sideSeed) * 12.9898) * 43758.5453);
-                    float next = frac(sin((rowIndex + 1.0 + sideSeed) * 12.9898) * 43758.5453);
-                    float notch = lerp(first, next, frac(row));
-                    float fineRow = floor(input.uv.y * 43.0);
-                    float fine = frac(sin((fineRow + sideSeed * 2.0) * 7.123) * 15731.743);
-                    notch = notch * 0.8 + fine * 0.2;
-                    float opening = progress * (0.5 + 2.0 * amount + 2.0 * feather)
-                        - amount * notch - feather;
-                    color.a *= smoothstep(opening - feather, opening + feather,
-                        abs(input.uv.x - 0.5));
+                    color.a *= CurtainDensity(input.uv);
                 }
                 #ifdef UNITY_UI_CLIP_RECT
                     color.a *= UnityGet2DClipping(input.panelPosition, _ClipRect);

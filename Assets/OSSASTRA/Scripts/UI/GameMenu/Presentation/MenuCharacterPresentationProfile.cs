@@ -14,11 +14,22 @@ namespace Ossastra.UI.GameMenu
         public static readonly Vector2 ProtagonistDetailAnchor = new(.17f, -.53f);
         public const float ProtagonistDetailHeight = 1.48f;
 
+        public enum DetailMode { CompositeReference, Layered }
+
         [Serializable]
         public sealed class CharacterLook
         {
             public Texture2D overviewPortrait;
             public Texture2D detailPortrait;
+            public DetailMode detailMode;
+            [Tooltip("整图分离后的无人物背景，与同构图的局部光遮罩一起移动。")]
+            public Texture2D layeredBackdrop;
+            public Texture2D middleWall;
+            [Tooltip("可单独位移的透明近景墙。没有独立近墙时使用背景原有构图。")]
+            public Texture2D foregroundWall;
+            public Texture2D seamMask;
+            [Tooltip("独立肖像按全画布对位时勾选。关闭时使用下方取景。")]
+            public bool detailPortraitUsesCanvas;
             [Tooltip("已有完整构图时优先平铺此图，保留它的原色和取景。")]
             public Texture2D preferredDetail;
             [Tooltip("缺少完整独立图层时采用的整幅静态详情，若包含人物则不重复叠加肖像。")]
@@ -57,10 +68,32 @@ namespace Ossastra.UI.GameMenu
         [Header("色光与气流")]
         public bool motionEnabled = true;
         public bool lightingEnabled = true;
+        [Tooltip("环境自动慢漂，自中位到峰值的设计像素。")]
         [Range(0f, 16f)] public float parallaxPixels = 4f;
         [Range(0f, 1f)] public float lightStrength = .68f;
         [Range(0f, 1f)] public float fogStrength = .46f;
         [Range(0f, 1f)] public float rimStrength = .42f;
+
+        [Header("指针横向视差")]
+        public bool parallaxEnabled = true;
+        [Range(.01f, 1f)] public float pointerResponseTime = .15f;
+        [Range(0f, .2f)] public float pointerDeadZone = .02f;
+        [Range(-1f, 1f)] public float pointerDirection = -1f;
+        [Tooltip("从中位到单侧极限的设计像素。")]
+        [Range(0f, 32f)] public float overviewPairPointerPixels = 10f;
+        [Range(0f, 32f)] public float overviewWallPointerPixels = 3f;
+        [Range(0f, 48f)] public float farPointerPixels = 2.5f;
+        [Range(0f, 48f)] public float midPointerPixels = 6f;
+        [Range(0f, 48f)] public float nearPointerPixels = 10f;
+        [Range(0f, 48f)] public float portraitPointerPixels = 15f;
+        [Range(0f, 48f)] public float nearFogPointerPixels = 19f;
+
+        [Header("局部光变化")]
+        public bool lightFlickerEnabled = true;
+        [Range(0f, .15f)] public float lightSlowAmount = .08f;
+        [Range(.05f, 1f)] public float lightSlowHz = .31f;
+        [Range(0f, .15f)] public float lightDetailAmount = .045f;
+        [Range(1f, 14f)] public float lightDetailHz = 8f;
 
         [Header("主角与芙蕾")]
         public string protagonistActorId = "temporary-a";

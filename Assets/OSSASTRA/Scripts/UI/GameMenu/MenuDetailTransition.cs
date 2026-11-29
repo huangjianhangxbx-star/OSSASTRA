@@ -1,66 +1,129 @@
 /*
  * 脚本：MenuDetailTransition
- * 功能：推进装备详情的聚焦、遮黑、换画面与显现。
- * 边界：只保存本次表现请求，页面和角色记忆由菜单提交。
+ * 功能：以连续时轴重叠推进聚焦与入雾，并在换图前后分别交付完整遮挡帧。
+ * 边界：只计算表现参数；调用方每个渲染帧至多 Tick 一次，负责目标准备、实际换图和输入捕获。
  */
 namespace Ossastra.UI.GameMenu
 {
     internal sealed class MenuDetailTransition
     {
-        private enum Phase { Idle, Zoom, FadeOut, Black, FadeIn }
+        private enum Phase { Idle, Ingress, CoveredOrigin, CoveredDestination, Reveal }
         private Phase phase;
-        private float elapsed, zoomSeconds, fadeOutSeconds, blackSeconds, fadeInSeconds;
+        private double phaseElapsed, ingressSeconds, coveredSeconds, revealSeconds, forwardIngressSeconds;
+        private float elapsed, ingressStartDensity;
+        private bool hasZoom;
 
         internal bool IsActive => phase != Phase.Idle;
         internal bool Partner { get; private set; }
-        internal bool IsRevealing => phase == Phase.FadeIn;
-        internal float RevealProgress => IsRevealing ? Ease(elapsed / fadeInSeconds) : 0f;
-        internal bool PresentsDetail => phase == Phase.Black || phase == Phase.FadeIn;
-        internal float Zoom => phase == Phase.Zoom ? Ease(elapsed / zoomSeconds) : hadZoom && IsActive ? 1f : 0f;
-        internal float Blackout => phase switch
+        internal bool IsReturning { get; private set; }
+        internal bool IsRevealing => phase == Phase.Reveal;
+        internal bool IsCovered => IsActive && Density == 1f;
+        internal bool PresentsDetail => phase switch
         {
-            Phase.FadeOut => Ease(elapsed / fadeOutSeconds),
-            Phase.Black => 1f,
-            Phase.FadeIn => 1f - Ease(elapsed / fadeInSeconds),
+            Phase.CoveredDestination or Phase.Reveal => !IsReturning,
+            Phase.Ingress or Phase.CoveredOrigin => IsReturning,
+            _ => false
+        };
+        internal float Elapsed => elapsed;
+        internal float Zoom => !IsActive || !hasZoom ? 0f :
+            phase == Phase.Ingress ? EaseProgress(phaseElapsed, ingressSeconds) : 1f;
+        internal float Density => phase switch
+        {
+            Phase.Ingress => ingressStartDensity + (1f - ingressStartDensity) * EaseProgress(phaseElapsed, ingressSeconds),
+            Phase.CoveredOrigin or Phase.CoveredDestination => 1f,
+            Phase.Reveal => 1f - EaseProgress(phaseElapsed, revealSeconds),
             _ => 0f
         };
-        private bool hadZoom;
 
-        internal void Begin(bool partner, bool zoom, float zoomTime, float fadeOut, float black, float fadeIn)
+        // 供根菜单迁移到 Density/Elapsed 期间编译；旧名不再代表独立的串行阶段。
+        internal float Blackout => Density;
+        internal float RevealProgress => IsRevealing ? 1f - Density : 0f;
+
+        internal void Begin(bool partner, bool zoom, float zoomTime, float fogIn, float black, float fogOut)
         {
             Partner = partner;
-            zoomSeconds = System.Math.Max(.001f, zoomTime);
-            fadeOutSeconds = System.Math.Max(.001f, fadeOut);
-            blackSeconds = System.Math.Max(.001f, black);
-            fadeInSeconds = System.Math.Max(.001f, fadeIn);
-            hadZoom = zoom && zoomTime > 0f;
+            IsReturning = false;
+            double focus = Duration(zoomTime);
+            hasZoom = zoom && focus > 0d;
+            // 共用较长的入场窗口，避免推近已经停住、雾却尚未覆盖的清晰夹层。
+            forwardIngressSeconds = hasZoom ? System.Math.Max(focus, Duration(fogIn)) : Duration(fogIn);
+            ingressSeconds = forwardIngressSeconds;
+            coveredSeconds = Duration(black);
+            revealSeconds = Duration(fogOut);
             elapsed = 0f;
-            phase = hadZoom ? Phase.Zoom : Phase.FadeOut;
+            ingressStartDensity = 0f;
+            phaseElapsed = 0d;
+            phase = Phase.Ingress;
+        }
+
+        internal void ReturnToSource()
+        {
+            if (!IsActive || IsReturning || !PresentsDetail) return;
+            ingressStartDensity = Density;
+            IsReturning = true;
+            hasZoom = false;
+            // 反向请求从当前雾量继续覆盖，只使用尚未覆盖的比例，不重播总览推近。
+            ingressSeconds = forwardIngressSeconds * (1f - ingressStartDensity);
+            phaseElapsed = 0d;
+            phase = Phase.Ingress;
         }
 
         internal void Tick(float delta)
         {
             if (!IsActive) return;
-            elapsed += System.Math.Max(0f, delta);
-            float duration = phase switch
+            double advance = Duration(delta);
+            elapsed = (float)System.Math.Min(float.MaxValue, (double)elapsed + advance);
+            phaseElapsed += advance;
+            switch (phase)
             {
-                Phase.Zoom => zoomSeconds,
-                Phase.FadeOut => fadeOutSeconds,
-                Phase.Black => blackSeconds,
-                _ => fadeInSeconds
-            };
-            if (elapsed < duration) return;
-            // 每帧最多前进一步。低帧率时也会先交付一帧全黑，再开始显现。
-            elapsed = 0f;
-            phase = phase == Phase.FadeIn ? Phase.Idle : (Phase)((int)phase + 1);
+                case Phase.Ingress:
+                    if (phaseElapsed >= ingressSeconds)
+                    {
+                        phaseElapsed -= ingressSeconds;
+                        phase = Phase.CoveredOrigin;
+                    }
+                    // 本次只交付满盖的当前视图。即使余量很大，也不能在同一 Tick 开始换图。
+                    break;
+                case Phase.CoveredOrigin:
+                    if (phaseElapsed >= coveredSeconds)
+                    {
+                        phaseElapsed -= coveredSeconds;
+                        phase = Phase.CoveredDestination;
+                    }
+                    // 此时才允许调用方换图，Density 仍严格为 1；下一 Tick 才能出雾。
+                    break;
+                case Phase.CoveredDestination:
+                    phase = Phase.Reveal;
+                    goto case Phase.Reveal;
+                case Phase.Reveal:
+                    if (phaseElapsed >= revealSeconds)
+                    {
+                        phase = Phase.Idle;
+                        phaseElapsed = 0d;
+                    }
+                    break;
+            }
         }
 
         internal void Cancel()
         {
             phase = Phase.Idle;
+            phaseElapsed = 0d;
             elapsed = 0f;
+            hasZoom = false;
+            IsReturning = false;
         }
 
-        private static float Ease(float progress) => progress * progress * (3f - 2f * progress);
+        private static double Duration(float value)
+            => value > 0f && !float.IsInfinity(value) ? value : 0d;
+
+        private static float EaseProgress(double time, double duration)
+        {
+            if (time <= 0d || duration <= 0d) return 0f;
+            if (time >= duration) return 1f;
+            float progress = (float)(time / duration);
+            return progress * progress * (3f - 2f * progress);
+        }
     }
 }
+

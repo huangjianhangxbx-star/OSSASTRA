@@ -1,7 +1,7 @@
 /*
  * 脚本：GameMenuPresentationAuthoring
- * 功能：用现有菜单目录中的独立原画创建角色舞台配置。
- * 边界：只填补舞台素材引用，既有取景参数、Prefab 与正式场景由作者管理。
+ * 功能：用独立原画创建舞台配置，接入成套的分层详情并核对素材。
+ * 边界：只保存菜单舞台配置和对应贴图导入设置。
  */
 using System;
 using Ossastra.UI.GameMenu;
@@ -15,6 +15,7 @@ namespace Ossastra.Development.Editor
         public const string AssetRoot = "Assets/OSSASTRA/SideView/GameMenu/CharacterPresentation";
         public const string ProfilePath = AssetRoot + "/Resources/GameMenu/CharacterPresentation.asset";
         private const string Art = AssetRoot + "/Art/";
+        private const string MotionArt = Art + "MotionLight/";
 
         [MenuItem("OSSASTRA/横版/打开菜单角色舞台配置")]
         public static void OpenProfile()
@@ -33,6 +34,62 @@ namespace Ossastra.Development.Editor
         {
             var profile = EnsureProfile();
             Debug.Log("菜单角色舞台配置已导入 " + AssetDatabase.GetAssetPath(profile));
+        }
+
+        [MenuItem("OSSASTRA/横版/核对并接入菜单分层详情")]
+        public static void ImportMotionLightForBatch()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            var profile = AssetDatabase.LoadAssetAtPath<MenuCharacterPresentationProfile>(ProfilePath);
+            if (profile == null) return;
+            if (EditorUtility.IsDirty(profile))
+            {
+                Debug.LogWarning("菜单舞台配置有未保存的编辑，保存后可重新核对分层详情。", profile);
+                return;
+            }
+            bool changed = BindMotionLook(profile.hero, "hero");
+            changed |= BindMotionLook(profile.partner, "freycia");
+            if (changed)
+            {
+                EditorUtility.SetDirty(profile);
+                AssetDatabase.SaveAssetIfDirty(profile);
+            }
+            Debug.Log("菜单分层详情：主角「" + DescribeLook(profile.hero) + "」，芙蕾「" +
+                DescribeLook(profile.partner) + "」。", profile);
+        }
+
+        private static bool BindMotionLook(MenuCharacterPresentationProfile.CharacterLook look, string name)
+        {
+            if (look.layeredBackdrop != null) return false;
+            string[] parts =
+            {
+                "_detail_rear", "_middle_wall", "_foreground_wall", "_detail_portrait",
+                "_rear_seam_mask", "_rim_mask"
+            };
+            var paths = Array.ConvertAll(parts, part => MotionArt + name + part + ".png");
+            if (!Array.TrueForAll(paths, path => AssetImporter.GetAtPath(path) is TextureImporter))
+                return false;
+            look.layeredBackdrop = LoadMotionArt(paths[0], alpha: false);
+            look.middleWall = LoadMotionArt(paths[1], alpha: true);
+            look.foregroundWall = LoadMotionArt(paths[2], alpha: true);
+            look.detailPortrait = LoadMotionArt(paths[3], alpha: true);
+            look.seamMask = LoadMotionArt(paths[4], alpha: true);
+            look.rimMask = LoadMotionArt(paths[5], alpha: true);
+            look.detailPortraitUsesCanvas = true;
+            look.detailMode = MenuCharacterPresentationProfile.DetailMode.Layered;
+            return true;
+        }
+
+        private static string DescribeLook(MenuCharacterPresentationProfile.CharacterLook look)
+        {
+            string mode = look.detailMode == MenuCharacterPresentationProfile.DetailMode.Layered ? "分层" : "整图";
+            string missing = (look.layeredBackdrop == null ? " 远景" : "") +
+                (look.middleWall == null ? " 中景石壁" : "") +
+                (look.foregroundWall == null ? " 近景石壁" : "") +
+                (!look.detailPortraitUsesCanvas || look.detailPortrait == null ? " 对齐肖像" : "") +
+                (look.seamMask == null ? " 缝隙光罩" : "") +
+                (look.rimMask == null ? " 边光罩" : "");
+            return missing.Length == 0 ? mode + "，素材齐全" : mode + "，分层缺少" + missing;
         }
 
         public static MenuCharacterPresentationProfile EnsureProfile()
@@ -95,10 +152,15 @@ namespace Ossastra.Development.Editor
         private static Texture2D LoadPreferredDetail(string name)
         {
             string path = Art + name + ".png";
+            return LoadMotionArt(path, alpha: false);
+        }
+
+        private static Texture2D LoadMotionArt(string path, bool alpha)
+        {
             if (AssetImporter.GetAtPath(path) is not TextureImporter importer) return null;
             if (importer.maxTextureSize < 2048 || importer.npotScale != TextureImporterNPOTScale.None ||
                 importer.textureCompression != TextureImporterCompression.Uncompressed || !importer.sRGBTexture ||
-                importer.mipmapEnabled || importer.wrapMode != TextureWrapMode.Clamp || importer.alphaIsTransparency ||
+                importer.mipmapEnabled || importer.wrapMode != TextureWrapMode.Clamp || importer.alphaIsTransparency != alpha ||
                 importer.textureType != TextureImporterType.Default)
             {
                 importer.maxTextureSize = Mathf.Max(importer.maxTextureSize, 2048);
@@ -107,7 +169,7 @@ namespace Ossastra.Development.Editor
                 importer.sRGBTexture = true;
                 importer.mipmapEnabled = false;
                 importer.wrapMode = TextureWrapMode.Clamp;
-                importer.alphaIsTransparency = false;
+                importer.alphaIsTransparency = alpha;
                 importer.textureType = TextureImporterType.Default;
                 importer.SaveAndReimport();
             }

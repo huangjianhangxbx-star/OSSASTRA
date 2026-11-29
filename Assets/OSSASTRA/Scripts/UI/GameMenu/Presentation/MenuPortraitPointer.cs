@@ -38,7 +38,7 @@ namespace Ossastra.UI.GameMenu
         };
 
         private RawImage portrait;
-        private RectTransform stage;
+        private RectTransform portraitGroup;
         private Vector2[] contour;
         private Action<bool> clicked;
         private Action hoverChanged;
@@ -46,11 +46,11 @@ namespace Ossastra.UI.GameMenu
 
         internal bool IsHovered { get; private set; }
 
-        internal void Configure(RectTransform stage, bool partner, Vector2[] contour,
+        internal void Configure(RectTransform portraitGroup, bool partner, Vector2[] contour,
             Action<bool> clicked, Action hoverChanged)
         {
             portrait = GetComponent<RawImage>();
-            this.stage = stage;
+            this.portraitGroup = portraitGroup;
             this.partner = partner;
             this.contour = contour != null && contour.Length >= 3 ? contour :
                 partner ? FreyciaContour : ProtagonistContour;
@@ -70,14 +70,14 @@ namespace Ossastra.UI.GameMenu
         public bool IsRaycastLocationValid(Vector2 screenPoint, Camera eventCamera)
         {
             if (!interactionEnabled || !isActiveAndEnabled || portrait == null ||
-                !portrait.enabled || portrait.texture == null || stage == null) return false;
+                !portrait.enabled || portrait.texture == null || portraitGroup == null) return false;
 
             if (splitAtCenter)
             {
                 if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                    stage, screenPoint, eventCamera, out var stagePoint)) return false;
-                // 两人分别拥有舞台左右半区；中线归右侧，避免重叠时靠绘制顺序抢占。
-                bool rightHalf = stagePoint.x >= stage.rect.center.x;
+                    portraitGroup, screenPoint, eventCamera, out var groupPoint)) return false;
+                // 分界与双人组一起移动，视差不会让另一侧人物抢走点击。
+                bool rightHalf = groupPoint.x >= portraitGroup.rect.center.x;
                 if (partner != rightHalf) return false;
             }
 

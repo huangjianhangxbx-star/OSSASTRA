@@ -1,6 +1,6 @@
 /*
  * 脚本：GameMenuRoot
- * 功能：固定全局导航与角色栏，支持总览肖像直达装备，并用裂隙黑幕衔接详情。
+ * 功能：管理固定导航、角色舞台、指针视差与装备详情的黑雾转场。
  * 边界：输入捕获属于 MenuInputAdapter。角色选择只读取队伍身份和展示资产。
  */
 using System;
@@ -37,10 +37,10 @@ namespace Ossastra.UI.GameMenu
         [SerializeField] private bool rememberLastPage = true;
         [SerializeField, Min(0f)] private float openingSeconds = .12f;
         [SerializeField] private MenuCharacterPresentationProfile presentationProfile;
-        [SerializeField, Min(0f)] private float focusSeconds = .26f;
-        [SerializeField, Min(0f)] private float darkenSeconds = .08f;
+        [SerializeField, Min(0f)] private float focusSeconds = .30f;
+        [SerializeField, Min(0f)] private float darkenSeconds = .30f;
         [SerializeField, Min(0f)] private float blackSeconds = .05f;
-        [SerializeField, Min(0f)] private float revealSeconds = .16f;
+        [SerializeField, Min(0f)] private float revealSeconds = .32f;
 
         private const int OverviewPage = 0;
         private const int EquipmentPage = 2;
@@ -58,6 +58,7 @@ namespace Ossastra.UI.GameMenu
         private Func<bool> saveAndReturn;
         private GameObject previousFocus;
         private CharacterControlCoordinator party;
+        private Canvas rootCanvas;
         private readonly MenuDetailTransition detailTransition = new MenuDetailTransition();
         private MenuCharacterStage characterStage;
         private RectTransform legacyBackdrop;
@@ -152,7 +153,7 @@ namespace Ossastra.UI.GameMenu
             if (!externalOverlay) return false;
             if (detailTransition.IsActive)
             {
-                AbortDetailTransition();
+                AbortDetailTransition(coverPreview: true);
                 return true;
             }
             if (pages[CurrentPage] != null && pages[CurrentPage].Cancel()) return true;
@@ -167,6 +168,7 @@ namespace Ossastra.UI.GameMenu
 
         public void SetOverlayVisible(bool visible)
         {
+            if (externalOverlay != visible) characterStage?.ResetClock();
             externalOverlay = visible;
             if (overlay == null) return;
             overlay.gameObject.SetActive(IsOpen && visible);
@@ -208,7 +210,22 @@ namespace Ossastra.UI.GameMenu
         {
             if (gamepad == useGamepad) return;
             gamepad = useGamepad;
+            if (gamepad) characterStage?.SetPointer(0f);
             if (built) UpdateHints(showingTarget ? EquipmentPage : CurrentPage);
+        }
+
+        internal void SetPresentationPointer(Vector2 screenPoint, bool valid, bool snap)
+        {
+            if (!HasCharacterStage || !externalOverlay) return;
+            float target = 0f;
+            var bounds = composition.rect;
+            var eventCamera = rootCanvas != null && rootCanvas.renderMode != RenderMode.ScreenSpaceOverlay
+                ? rootCanvas.worldCamera : null;
+            if (valid && !gamepad && bounds.width > 0f &&
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(composition, screenPoint, eventCamera, out var local) &&
+                bounds.Contains(local))
+                target = Mathf.Clamp((local.x - bounds.center.x) / (bounds.width * .5f), -1f, 1f);
+            characterStage.SetPointer(target, snap);
         }
 
         private void SelectPage(int index)
@@ -277,14 +294,22 @@ namespace Ossastra.UI.GameMenu
         private void StartDetailTransition(bool partner, bool zoom)
         {
             showingTarget = false;
+            characterStage.SetParallaxFrozen(true);
             detailTransition.Begin(partner, zoom, focusSeconds, darkenSeconds, blackSeconds, revealSeconds);
             RefreshOverviewInteraction();
         }
 
-        private void AbortDetailTransition()
+        private void AbortDetailTransition(bool coverPreview = false)
         {
+            if (coverPreview && detailTransition.IsReturning) return;
+            if (coverPreview && showingTarget)
+            {
+                detailTransition.ReturnToSource();
+                return;
+            }
             detailTransition.Cancel();
             showingTarget = false;
+            characterStage?.SetParallaxFrozen(false);
             SetCurtain(0f);
             ShowPage();
         }
@@ -292,27 +317,31 @@ namespace Ossastra.UI.GameMenu
         private void UpdateTransition(float delta)
         {
             if (!detailTransition.IsActive) return;
-            if (detailTransition.Partner && !HasPartner())
+            if (!detailTransition.IsReturning && detailTransition.Partner && !HasPartner())
             {
-                AbortDetailTransition();
-                return;
+                AbortDetailTransition(coverPreview: true);
+                if (!detailTransition.IsActive) return;
             }
             detailTransition.Tick(delta);
-            // 遮黑仍使用原有渐暗；显现时让不规则开口从中央向两侧扩大。
-            if (detailTransition.IsRevealing && curtainMaterial != null)
-                SetCurtain(1f, detailTransition.RevealProgress);
-            else
-                SetCurtain(detailTransition.Blackout);
-            if (CurrentPage == OverviewPage && !showingTarget)
+            if (detailTransition.IsCovered) overlay.alpha = 1f;
+            SetCurtain(detailTransition.Density, detailTransition.Elapsed);
+            if (CurrentPage == OverviewPage && !showingTarget && !detailTransition.IsReturning)
                 characterStage.SetZoom(detailTransition.Partner, detailTransition.Zoom);
 
-            // 黑幕下只预览目标，显现完成才提交页签和本次应用的角色记忆。
-            if (!showingTarget && detailTransition.PresentsDetail)
+            // 进出使用同一密度场。只在完全遮挡时换图，散雾结束后才提交浏览记忆。
+            if (detailTransition.IsCovered && showingTarget != detailTransition.PresentsDetail)
             {
-                showingTarget = true;
-                PresentPage(EquipmentPage, detailTransition.Partner, restoreFocus: false);
+                showingTarget = detailTransition.PresentsDetail;
+                if (showingTarget) PresentPage(EquipmentPage, detailTransition.Partner, restoreFocus: false);
+                else ShowPage();
             }
             if (detailTransition.IsActive) return;
+            characterStage.SetParallaxFrozen(false);
+            if (detailTransition.IsReturning)
+            {
+                RefreshOverviewInteraction();
+                return;
+            }
             CurrentPage = EquipmentPage;
             currentDetailActorId = detailTransition.Partner ? presentationProfile.partnerActorId : presentationProfile.protagonistActorId;
             lastDetailActorId = currentDetailActorId;
@@ -322,14 +351,14 @@ namespace Ossastra.UI.GameMenu
             else focusHeroChoice?.Invoke();
         }
 
-        private void SetCurtain(float alpha, float reveal = 0f)
+        private void SetCurtain(float density, float elapsed = 0f)
         {
             if (transitionCurtain == null) return;
             if (curtainMaterial != null)
-                curtainMaterial.SetVector(CurtainShapeId, new Vector4(reveal, .004f, .028f, 0f));
-            transitionCurtain.color = new Color(0f, 0f, 0f, alpha);
-            transitionCurtain.enabled = alpha > 0f;
-            transitionCurtain.raycastTarget = detailTransition.IsActive && alpha > 0f;
+                curtainMaterial.SetVector(CurtainShapeId, new Vector4(density, elapsed, .09f, 0f));
+            transitionCurtain.color = new Color(0f, 0f, 0f, curtainMaterial != null ? 1f : density);
+            transitionCurtain.enabled = density > 0f;
+            transitionCurtain.raycastTarget = detailTransition.IsActive && density > 0f;
         }
 
         private void ShowPage() => PresentPage(CurrentPage,
@@ -547,7 +576,8 @@ namespace Ossastra.UI.GameMenu
             focusHeroChoice = RegisterChoice(heroChoice, false);
             focusPartnerChoice = RegisterChoice(partnerChoice, true);
 
-            transitionCurtain = Draw(overlay.transform as RectTransform, "Character detail blackout",
+            rootCanvas = composition.GetComponentInParent<Canvas>()?.rootCanvas;
+            transitionCurtain = Draw(overlay.transform as RectTransform, "Character detail black fog",
                 0, 0, 1920, 1080, null, Color.clear);
             var curtainShader = Resources.Load<Shader>("MenuCharacterStageArt");
             if (curtainShader != null && curtainShader.isSupported)

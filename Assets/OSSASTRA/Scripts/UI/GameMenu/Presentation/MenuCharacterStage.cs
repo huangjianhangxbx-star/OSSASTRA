@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
+using DetailMode = Ossastra.UI.GameMenu.MenuCharacterPresentationProfile.DetailMode;
 using Object = UnityEngine.Object;
 
 namespace Ossastra.UI.GameMenu
@@ -19,18 +20,24 @@ namespace Ossastra.UI.GameMenu
         private readonly MenuCharacterPresentationProfile profile;
         private readonly List<Material> materials = new();
         private readonly RectTransform overview;
+        private readonly RectTransform overviewPair;
         private readonly RectTransform detail;
+        private readonly RectTransform farDepth, portraitDepth;
         private readonly RawImage overviewWall, overviewHero, overviewPartner, overviewMatte;
         private readonly MenuPortraitPointer heroPointer, partnerPointer;
-        private readonly RawImage detailMatte, light, farWall, midFarWall, midNearWall, nearWall;
+        private readonly RawImage detailMatte, light, seam, farWall, midFarWall, midNearWall, nearWall;
         private readonly RawImage farFlowers, midFlowers, farFog, midFog, nearFog, detailPortrait, rim, staticDetail;
         private readonly Material wallMask, lightField;
         private readonly Material farFogField, midFogField, nearFogField, portraitEdge;
         private bool overviewShowing = true, hasPartner, partnerDetail;
-        private float ambientTime, lastTick = float.NaN, zoomWeight;
+        private float ambientTime, lightTime, lastTick = float.NaN, zoomWeight;
+        private float targetPointer, appliedPointer;
+        private bool parallaxFrozen;
         private bool zoomPartner, overviewInteractionRequested;
 
         internal RectTransform Root { get; }
+        internal DetailMode ActiveDetailMode { get; private set; }
+        internal string DetailFallbackReason { get; private set; }
         internal event Action<bool> OverviewCharacterClicked;
 
         internal MenuCharacterStage(RectTransform parent, MenuCharacterPresentationProfile profile)
@@ -51,21 +58,24 @@ namespace Ossastra.UI.GameMenu
             overview = NewLayer(Root, "Overview");
             overviewMatte = Art(overview, "Black", solid: true);
             overviewWall = Art(overview, "Closed stone wall", wallMask);
-            overviewHero = Art(overview, "Protagonist", portraitEdge);
-            overviewPartner = Art(overview, "Freycia", portraitEdge);
+            overviewPair = NewLayer(overview, "Overview portrait pair");
+            overviewHero = Art(overviewPair, "Protagonist", portraitEdge);
+            overviewPartner = Art(overviewPair, "Freycia", portraitEdge);
             // 命中沿用肖像本身的 UI 图像，不新增覆盖整幅舞台的透明按钮。
             heroPointer = overviewHero.gameObject.AddComponent<MenuPortraitPointer>();
-            heroPointer.Configure(Root, false, profile?.hero?.overviewHitPolygon,
+            heroPointer.Configure(overviewPair, false, profile?.hero?.overviewHitPolygon,
                 OnOverviewPortraitClicked, RefreshOverviewHover);
             partnerPointer = overviewPartner.gameObject.AddComponent<MenuPortraitPointer>();
-            partnerPointer.Configure(Root, true, profile?.partner?.overviewHitPolygon,
+            partnerPointer.Configure(overviewPair, true, profile?.partner?.overviewHitPolygon,
                 OnOverviewPortraitClicked, RefreshOverviewHover);
 
             detail = NewLayer(Root, "Character detail");
             detailMatte = Art(detail, "Black", solid: true);
-            farWall = Art(detail, "Far door wall");
+            farDepth = NewLayer(detail, "Far depth");
+            farWall = Art(farDepth, "Far door wall");
             // 色光位于远墙前方，后续的近处门壁仍会遮住它。
-            light = Art(detail, "Backlight", lightField);
+            light = Art(farDepth, "Backlight", lightField);
+            seam = Art(farDepth, "Seam light response");
             farFlowers = Art(detail, "Far blue flower sea");
             farFog = Art(detail, "Far fog");
             midFarWall = Art(detail, "Middle far door wall");
@@ -74,8 +84,9 @@ namespace Ossastra.UI.GameMenu
             midNearWall = Art(detail, "Middle near door wall");
             nearFog = Art(detail, "Near fog");
             nearWall = Art(detail, "Foreground wall");
-            detailPortrait = Art(detail, "Detail portrait", portraitEdge);
-            rim = Art(detail, "Portrait rim light", portraitEdge);
+            portraitDepth = NewLayer(detail, "Portrait depth");
+            detailPortrait = Art(portraitDepth, "Detail portrait", portraitEdge);
+            rim = Art(portraitDepth, "Portrait rim light", portraitEdge);
             staticDetail = Art(detail, "Full detail art");
 
             ShowOverview(false);
@@ -110,6 +121,21 @@ namespace Ossastra.UI.GameMenu
             RefreshOverviewInteraction();
         }
 
+        internal void SetPointer(float targetX, bool snap = false)
+        {
+            float deadZone = Mathf.Clamp(profile != null ? profile.pointerDeadZone : 0f, 0f, .99f);
+            float clamped = Mathf.Clamp(targetX, -1f, 1f);
+            targetPointer = Mathf.Sign(clamped) * Mathf.InverseLerp(deadZone, 1f, Mathf.Abs(clamped));
+            if (!snap || parallaxFrozen) return;
+            appliedPointer = profile != null && profile.parallaxEnabled ? targetPointer : 0f;
+            if (overviewShowing) RefreshOverview();
+            else RefreshDetail();
+        }
+
+        // 冻结的是当前实际画面位置。持续接收目标值，解冻后从当前位置平滑接回。
+        internal void SetParallaxFrozen(bool frozen) => parallaxFrozen = frozen;
+        internal void ResetClock() => lastTick = float.NaN;
+
         // Root 根据当前页、外部面板和转场状态决定是否接受总览点击。
         internal void SetOverviewInteraction(bool enabled)
         {
@@ -120,9 +146,20 @@ namespace Ossastra.UI.GameMenu
         internal void Tick(float unscaledTime)
         {
             if (Root == null || !Root.gameObject.activeInHierarchy) return;
-            if (!float.IsNaN(lastTick) && profile != null && profile.motionEnabled)
-                ambientTime += Mathf.Clamp(unscaledTime - lastTick, 0f, .06f);
+            float elapsed = float.IsNaN(lastTick) ? 0f : Mathf.Max(0f, unscaledTime - lastTick);
             lastTick = unscaledTime;
+            if (profile != null)
+            {
+                float dt = Mathf.Min(elapsed, .1f);
+                if (profile.motionEnabled) ambientTime += dt;
+                if (profile.lightingEnabled && profile.lightFlickerEnabled) lightTime += dt;
+                if (!parallaxFrozen)
+                {
+                    float response = Mathf.Max(.01f, profile.pointerResponseTime);
+                    float wanted = profile.parallaxEnabled ? targetPointer : 0f;
+                    appliedPointer = Mathf.Lerp(appliedPointer, wanted, 1f - Mathf.Exp(-dt / response));
+                }
+            }
             if (overviewShowing) RefreshOverview();
             else RefreshDetail();
         }
@@ -132,7 +169,7 @@ namespace Ossastra.UI.GameMenu
             if (Root == null) return;
             if (Root.gameObject.activeSelf != visible)
             {
-                lastTick = float.NaN;
+                ResetClock();
                 Root.gameObject.SetActive(visible);
             }
             RefreshOverviewInteraction();
@@ -174,6 +211,8 @@ namespace Ossastra.UI.GameMenu
             PlacePortrait(overviewHero, profile.hero, true, OverviewTint(profile.hero, heroPointer.IsHovered));
             PlacePortrait(overviewPartner, hasPartner ? profile.partner : null, true,
                 OverviewTint(profile.partner, partnerPointer.IsHovered));
+            SetPosition(overviewWall.rectTransform, new Vector2(PointerOffset(profile.overviewWallPointerPixels), 0f));
+            SetPosition(overviewPair, new Vector2(PointerOffset(profile.overviewPairPointerPixels), 0f));
             RefreshOverviewInteraction();
             RefreshZoom();
         }
@@ -219,8 +258,10 @@ namespace Ossastra.UI.GameMenu
             var target = zoomPartner ? profile?.partner : profile?.hero;
             Vector2 focus = target?.zoomFocus ?? new Vector2(.5f, .5f);
             float scale = Mathf.Lerp(1f, profile != null ? Mathf.Max(1f, profile.overviewZoom) : 1f, zoomWeight);
-            // 只抵消围绕中心缩放造成的焦点漂移，保持 focus 原来的屏幕位置。
-            Vector2 position = Vector2.Scale(new Vector2(.5f, .5f) - focus, Root.rect.size) * (scale - 1f);
+            // 视差已移动的焦点也参与补偿，因此推近第一帧和整个冻结期都不换屏幕位置。
+            Vector2 shiftedFocus = Vector2.Scale(focus - new Vector2(.5f, .5f), Root.rect.size) +
+                overviewPair.anchoredPosition;
+            Vector2 position = shiftedFocus * (1f - scale);
             SetPosition(overview, position);
             Vector3 zoom = new(scale, scale, 1f);
             if (overview.localScale != zoom) overview.localScale = zoom;
@@ -232,64 +273,118 @@ namespace Ossastra.UI.GameMenu
             if (profile == null) return;
             var look = partnerDetail ? profile.partner : profile.hero;
             if (look == null) return;
-            var fullArt = look.preferredDetail;
-            if (fullArt == null && (!profile.HasDetailWalls || (look.detailPortrait == null && look.overviewPortrait == null)))
-                fullArt = look.staticDetail;
-            bool fullStill = fullArt != null;
-            // 整图铺满画布，角色和墙雾已经包含在画面内。
+            bool registered = look.layeredBackdrop != null;
+            bool hasPortrait = look.detailPortrait != null || look.overviewPortrait != null;
+            bool wallsReady = registered ? look.middleWall != null && look.foregroundWall != null :
+                profile.wallFar != null && profile.wallNear != null &&
+                (profile.wallMidFar != null || profile.wallMidNear != null);
+            var reference = look.preferredDetail != null ? look.preferredDetail : look.staticDetail;
+            var fullArt = look.detailMode == DetailMode.CompositeReference || !hasPortrait || !wallsReady ? reference : null;
+            bool useLayers = fullArt == null;
+            ActiveDetailMode = useLayers ? DetailMode.Layered : DetailMode.CompositeReference;
+            DetailFallbackReason = look.detailMode == DetailMode.Layered && !hasPortrait ? "缺少独立肖像" :
+                look.detailMode == DetailMode.Layered && !wallsReady ? "缺少无人物底图或远、中、近景墙" :
+                look.detailMode == DetailMode.CompositeReference && useLayers ? "缺少批准整图" : null;
             SetArt(staticDetail, fullArt, Color.white);
 
+            float gain = LightGain();
             float time = profile.motionEnabled ? ambientTime : 0f;
             float amplitude = profile.motionEnabled ? profile.parallaxPixels : 0f;
-            float cycle = profile.motionEnabled ? 1f + .055f * Mathf.Sin(time * 1.23f) +
-                .028f * Mathf.Sin(time * 2.77f + 1.2f) : 1f;
-            float lightAmount = profile.lightingEnabled ? profile.lightStrength * cycle : 0f;
-            SetArt(light, !fullStill && lightField != null && lightAmount > 0f ? Texture2D.whiteTexture : null,
+            float lightAmount = profile.lightingEnabled ? profile.lightStrength * gain : 0f;
+            // 已批准底图自带基础照明，只调对应遮罩，避免第二层整屏色罩改变原构图。
+            SetArt(light, useLayers && !registered && lightField != null && lightAmount > 0f ? Texture2D.whiteTexture : null,
                 WithAlpha(look.lightColor, lightAmount));
+            SetPulse(seam, useLayers ? look.seamMask : null, look.lightColor, (gain - 1f) * .85f);
+            SetArt(farWall, useLayers ? registered ? look.layeredBackdrop : profile.wallFar : null,
+                registered ? Color.white : new Color(.45f, .43f, .53f));
+            SetArt(midFarWall, useLayers && !registered ? profile.wallMidFar : null, new Color(.64f, .60f, .70f));
+            SetArt(midNearWall, useLayers ? registered ? look.middleWall : profile.wallMidNear : null,
+                registered ? Color.white : new Color(.76f, .73f, .81f));
+            SetArt(nearWall, useLayers ? registered ? look.foregroundWall : profile.wallNear : null, Color.white);
+            bool independentFlowers = useLayers && !registered && !partnerDetail;
+            float flowerResponse = Mathf.Clamp01(.93f + (gain - 1f) * .16f);
+            SetArt(farFlowers, independentFlowers ? profile.flowersFar : null, new Color(.62f, .74f, .92f, .76f * flowerResponse));
+            SetArt(midFlowers, independentFlowers ? profile.flowersMid : null, WithAlpha(Color.white, flowerResponse));
 
-            SetArt(farWall, fullStill ? null : profile.wallFar, new Color(.45f, .43f, .53f));
-            SetArt(midFarWall, fullStill ? null : profile.wallMidFar, new Color(.64f, .60f, .70f));
-            SetArt(midNearWall, fullStill ? null : profile.wallMidNear, new Color(.76f, .73f, .81f));
-            SetArt(nearWall, fullStill ? null : profile.wallNear, Color.white);
-            SetArt(farFlowers, fullStill || partnerDetail ? null : profile.flowersFar, new Color(.62f, .74f, .92f, .76f));
-            SetArt(midFlowers, fullStill || partnerDetail ? null : profile.flowersMid, Color.white);
-
-            float fogStrength = fullStill ? 0f : profile.fogStrength;
+            float fogStrength = useLayers ? profile.fogStrength * (registered ? .32f : 1f) * (1f + (gain - 1f) * .22f) : 0f;
             SetFog(farFog, profile.fogFar, farFogField, look.fogColor, fogStrength * .63f);
             SetFog(midFog, profile.fogMid, midFogField, look.fogColor, fogStrength * .43f);
             SetFog(nearFog, profile.fogNear, nearFogField, look.fogColor, fogStrength * .28f);
 
-            MoveLayer(farWall, time, amplitude * .24f, .23f, 1.7f);
-            MoveLayer(midFarWall, time, amplitude * .48f, .29f, .9f);
-            MoveLayer(midNearWall, time, amplitude * .71f, .41f, 1.4f);
-            MoveLayer(nearWall, time, amplitude, .34f, .2f);
-            MoveLayer(farFlowers, time, amplitude * .21f, .26f, 1.4f);
-            MoveLayer(midFlowers, time, amplitude * .44f, .32f, 2.3f);
-            MoveLayer(farFog, time, amplitude * 1.06f, .13f, 2.1f);
-            MoveLayer(midFog, time, amplitude * 1.35f, .17f, .9f);
-            MoveLayer(nearFog, time, amplitude * 1.63f, .21f, 1.2f);
+            MoveLayer(farDepth, profile.farPointerPixels, time, amplitude * .24f, .23f, 1.7f, keepCovered: true);
+            MoveLayer(midFarWall.rectTransform, profile.midPointerPixels * .8f, time, amplitude * .48f, .29f, .9f);
+            MoveLayer(midNearWall.rectTransform, profile.midPointerPixels, time, amplitude * .71f, .41f, 1.4f);
+            MoveLayer(nearWall.rectTransform, profile.nearPointerPixels, time, amplitude, .34f, .2f);
+            MoveLayer(farFlowers.rectTransform, profile.farPointerPixels * 1.25f, time, amplitude * .21f, .26f, 1.4f);
+            MoveLayer(midFlowers.rectTransform, profile.midPointerPixels, time, amplitude * .44f, .32f, 2.3f);
+            MoveLayer(farFog.rectTransform, profile.farPointerPixels * 1.4f, time, amplitude * 1.06f, .13f, 2.1f);
+            MoveLayer(midFog.rectTransform, profile.midPointerPixels * 1.4f, time, amplitude * 1.35f, .17f, .9f);
+            MoveLayer(nearFog.rectTransform, profile.nearFogPointerPixels, time, amplitude * 1.63f, .21f, 1.2f);
 
-            PlacePortrait(detailPortrait, fullStill ? null : look, false, Color.white);
-            var rimTexture = fullStill || !profile.lightingEnabled ? null : look.rimMask;
-            SetArt(rim, rimTexture, WithAlpha(look.lightColor, profile.rimStrength * cycle));
-            if (rimTexture != null && detailPortrait.enabled)
-                FitPortrait(rim.rectTransform, detailPortrait.texture, look.detailAnchor, look.detailHeight);
+            var portraitMaterial = look.detailPortraitUsesCanvas ? null : portraitEdge;
+            SetMaterial(detailPortrait, portraitMaterial);
+            SetMaterial(rim, portraitMaterial);
+            PlacePortrait(detailPortrait, useLayers ? look : null, false, Color.white);
+            SetPulse(rim, useLayers && detailPortrait.enabled ? look.rimMask : null, look.lightColor,
+                (gain - 1f) * .48f * Mathf.Clamp01(profile.rimStrength * 2f));
+            if (rim.enabled) PlaceDetailPortrait(rim.rectTransform, detailPortrait.texture, look);
+            SetPosition(portraitDepth, new Vector2(PointerOffset(profile.portraitPointerPixels), 0f));
+        }
+
+        private float LightGain()
+        {
+            if (!profile.lightingEnabled || !profile.lightFlickerEnabled) return 1f;
+            float sample = lightTime * profile.lightDetailHz;
+            float index = Mathf.Floor(sample);
+            float t = sample - index;
+            t = t * t * (3f - 2f * t);
+            float detail = Mathf.Lerp(LightNoise(index), LightNoise(index + 1f), t);
+            float slow = Mathf.Sin(lightTime * profile.lightSlowHz * (2f * Mathf.PI));
+            return Mathf.Clamp(1f + slow * profile.lightSlowAmount + detail * profile.lightDetailAmount, .85f, 1.15f);
+        }
+
+        private static float LightNoise(float index) =>
+            Mathf.Repeat(Mathf.Sin(index * 12.9898f + 27.625f) * 43758.5453f, 1f) * 2f - 1f;
+
+        private static void SetPulse(RawImage image, Texture2D mask, Color tint, float response)
+        {
+            Color color = response >= 0f ? Color.Lerp(tint, Color.white, .6f) : Color.black;
+            color.a = Mathf.Clamp01(Mathf.Abs(response));
+            SetArt(image, color.a > .0001f ? mask : null, color);
         }
 
         private void PlacePortrait(RawImage image, MenuCharacterPresentationProfile.CharacterLook look, bool isOverview, Color tint)
         {
             var texture = isOverview ? look?.overviewPortrait : look?.detailPortrait ?? look?.overviewPortrait;
             SetArt(image, texture, tint);
-            if (texture != null)
-                FitPortrait(image.rectTransform, texture, isOverview ? look.overviewAnchor : look.detailAnchor,
-                    isOverview ? look.overviewHeight : look.detailHeight);
+            if (texture == null) return;
+            if (isOverview) FitPortrait(image.rectTransform, texture, look.overviewAnchor, look.overviewHeight);
+            else PlaceDetailPortrait(image.rectTransform, texture, look);
+        }
+
+        private void PlaceDetailPortrait(RectTransform rect, Texture texture, MenuCharacterPresentationProfile.CharacterLook look)
+        {
+            if (!look.detailPortraitUsesCanvas || look.detailPortrait == null)
+            {
+                FitPortrait(rect, texture, look.detailAnchor, look.detailHeight);
+                return;
+            }
+            if (rect.anchorMin != Vector2.zero || rect.anchorMax != Vector2.one)
+            {
+                rect.anchorMin = Vector2.zero;
+                rect.anchorMax = Vector2.one;
+            }
+            var center = new Vector2(.5f, .5f);
+            if (rect.pivot != center) rect.pivot = center;
+            if (rect.sizeDelta != Vector2.zero) rect.sizeDelta = Vector2.zero;
+            SetPosition(rect, Vector2.zero);
         }
 
         private void FitPortrait(RectTransform rect, Texture texture, Vector2 anchor, float heightFraction)
         {
             float height = Root.rect.height * heightFraction;
             Vector2 size = new(height * texture.width / Mathf.Max(1, texture.height), height);
-            if (rect.anchorMin != anchor) rect.anchorMin = rect.anchorMax = anchor;
+            if (rect.anchorMin != anchor || rect.anchorMax != anchor) rect.anchorMin = rect.anchorMax = anchor;
             Vector2 pivot = new(.5f, 0f);
             if (rect.pivot != pivot) rect.pivot = pivot;
             if (rect.sizeDelta != size) rect.sizeDelta = size;
@@ -301,8 +396,13 @@ namespace Ossastra.UI.GameMenu
             Texture source = null;
             if (strength > 0f) source = texture != null ? texture : field != null ? Texture2D.whiteTexture : null;
             Material material = texture == null && field != null ? field : null;
-            if (image.material != (material ?? image.defaultMaterial)) image.material = material;
+            SetMaterial(image, material);
             SetArt(image, source, WithAlpha(tint, strength));
+        }
+
+        private static void SetMaterial(RawImage image, Material material)
+        {
+            if (image.material != (material ?? image.defaultMaterial)) image.material = material;
         }
 
         private static Color WithAlpha(Color color, float amount)
@@ -311,14 +411,19 @@ namespace Ossastra.UI.GameMenu
             return color;
         }
 
-        private static void MoveLayer(RawImage image, float time, float amplitude, float rate, float phase)
+        private float PointerOffset(float pixels) => appliedPointer * profile.pointerDirection * pixels * (Root.rect.height / 1080f);
+
+        private void MoveLayer(RectTransform rect, float pointerPixels, float time, float amplitude, float rate, float phase,
+            bool keepCovered = false)
         {
-            if (!image.enabled) return;
-            float margin = amplitude * 2f;
-            Vector2 shift = new(amplitude * Mathf.Sin(time * rate + phase),
-                amplitude * .37f * Mathf.Sin(time * rate * .73f + phase + 1.2f));
-            var rect = image.rectTransform;
-            var extent = new Vector2(margin * 2f, margin * 2f);
+            var size = Root.rect.size;
+            float pixels = size.y / 1080f;
+            float drift = amplitude * pixels;
+            Vector2 shift = new(PointerOffset(pointerPixels) + drift * Mathf.Sin(time * rate + phase),
+                drift * .37f * Mathf.Sin(time * rate * .73f + phase + 1.2f));
+            // 不透边的底图只补足最大位移，统一扩大两轴，保持原图比例。
+            float margin = keepCovered ? (pointerPixels * Mathf.Abs(profile.pointerDirection) + amplitude + 1f) * pixels : 0f;
+            Vector2 extent = size.x > 0f ? size * (2f * margin / size.x) : Vector2.zero;
             if (rect.sizeDelta != extent) rect.sizeDelta = extent;
             SetPosition(rect, shift);
         }

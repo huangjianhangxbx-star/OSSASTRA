@@ -1,4 +1,4 @@
-// 索取并释放菜单输入，沿用既有角色、库存与音频入口。
+// 管理菜单输入捕获，并把有效的鼠标坐标交给角色舞台。
 using System.Collections.Generic;
 using Ossastra.Characters;
 using Ossastra.SideView.Slice;
@@ -6,6 +6,7 @@ using Ossastra.UserInterface;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 
 namespace Ossastra.UI.GameMenu
 {
@@ -31,6 +32,9 @@ namespace Ossastra.UI.GameMenu
         [SerializeField] private InputAction zoomOut = Button("MenuMapZoomOut", "<Keyboard>/pageDown", "<Gamepad>/leftStickPress");
         [SerializeField] private InputAction direction = Directions();
         [SerializeField] private InputAction pointerClick = Button("MenuPointerClick", "<Mouse>/leftButton");
+        [SerializeField] private InputAction pointerPosition =
+            new InputAction("MenuPointerPosition", InputActionType.PassThrough, "<Mouse>/position",
+                expectedControlType: "Vector2");
 
         private readonly List<CharacterInputHandler> capturedInputs = new List<CharacterInputHandler>();
         private readonly MenuNavigationRepeat navigation = new MenuNavigationRepeat();
@@ -42,6 +46,8 @@ namespace Ossastra.UI.GameMenu
         private bool captured, audioOpen, menuActionsEnabled, previousNavigation, previousCursorVisible;
         private CursorLockMode previousCursorLock;
         private bool focused = true, applicationPaused;
+        private Vector2 lastPointer;
+        private bool hadPointer;
         private int closedFrame = -1;
 
         public void Poll(InputAction menuAction, CharacterControlCoordinator party, InventoryView inventory)
@@ -68,6 +74,7 @@ namespace Ossastra.UI.GameMenu
             if (!boundMenu.IsOpen || audioOpen || closedFrame >= 0) return;
             SetExclusiveNavigation(true);
             DispatchPageControls();
+            if (boundMenu.IsOpen && !audioOpen) UpdatePointer();
         }
 
         public void EndSession()
@@ -127,6 +134,7 @@ namespace Ossastra.UI.GameMenu
                 opened = boundMenu.Open();
                 if (!opened) return;
                 SetMenuActions(true);
+                UpdatePointer(reset: true, snap: true);
                 navigation.RequireNeutral();
                 SetExclusiveNavigation(true);
             }
@@ -226,6 +234,7 @@ namespace Ossastra.UI.GameMenu
             ClearAudio();
             if (boundMenu == null || !boundMenu.IsOpen) return;
             boundMenu.SetOverlayVisible(true);
+            UpdatePointer(reset: true);
             navigation.RequireNeutral();
             SetExclusiveNavigation(true);
         }
@@ -289,6 +298,41 @@ namespace Ossastra.UI.GameMenu
             else if (device is Keyboard || device is Mouse) boundMenu.SetDevice(false);
         }
 
+        private void UpdatePointer(bool reset = false, bool snap = false)
+        {
+            Vector2 point = default;
+            bool valid = false;
+            if (pointerPosition != null && pointerPosition.enabled)
+            {
+                // PassThrough 打开后可能还没收到新值。首帧从绑定的鼠标坐标读取快照。
+                if (pointerPosition.activeControl is Vector2Control active && active.device is Mouse && active.device.enabled)
+                {
+                    point = active.ReadValue();
+                    valid = true;
+                }
+                else
+                {
+                    foreach (var control in pointerPosition.controls)
+                    {
+                        if (control is not Vector2Control position || control.device is not Mouse || !control.device.enabled)
+                            continue;
+                        point = position.ReadValue();
+                        valid = true;
+                        break;
+                    }
+                }
+            }
+            // 静止鼠标不会覆盖刚发生的手柄操作。小位移累积到阈值后再切回鼠标。
+            if (valid && !reset && hadPointer && (point - lastPointer).sqrMagnitude >= .25f)
+            {
+                boundMenu.SetDevice(false);
+                lastPointer = point;
+            }
+            if (valid && (reset || !hadPointer)) lastPointer = point;
+            hadPointer = valid;
+            boundMenu.SetPresentationPointer(point, valid, snap);
+        }
+
         private IEnumerable<InputAction> Actions()
         {
             yield return previousPage;
@@ -306,6 +350,7 @@ namespace Ossastra.UI.GameMenu
             yield return zoomOut;
             yield return direction;
             yield return pointerClick;
+            yield return pointerPosition;
         }
 
         private void SetMenuActions(bool value)
