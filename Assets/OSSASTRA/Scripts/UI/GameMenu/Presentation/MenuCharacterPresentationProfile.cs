@@ -82,11 +82,10 @@ namespace Ossastra.UI.GameMenu
         [Tooltip("从中位到单侧极限的设计像素。")]
         [Range(0f, 64f)] public float overviewPairPointerPixels = 30f;
         [Range(0f, 32f)] public float overviewWallPointerPixels = 9f;
-        [Range(0f, 48f)] public float farPointerPixels = 7.5f;
-        [Range(0f, 64f)] public float midPointerPixels = 18f;
-        [Range(0f, 80f)] public float nearPointerPixels = 30f;
-        [Range(0f, 96f)] public float portraitPointerPixels = 45f;
-        [Range(0f, 96f)] public float nearFogPointerPixels = 57f;
+        [Range(0f, 48f)] public float farPointerPixels = 14f;
+        [Range(0f, 64f)] public float midPointerPixels = 34f;
+        [Range(0f, 80f)] public float nearPointerPixels = 62f;
+        [Range(0f, 96f)] public float nearFogPointerPixels = 90f;
 
         [Header("局部光变化")]
         public bool lightFlickerEnabled = true;
