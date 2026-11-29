@@ -11,11 +11,16 @@ namespace Ossastra.UI.GameMenu
     [CreateAssetMenu(menuName = "OSSASTRA/UI/菜单角色舞台", fileName = "MenuCharacterPresentationProfile")]
     public sealed class MenuCharacterPresentationProfile : ScriptableObject
     {
+        public static readonly Vector2 ProtagonistDetailAnchor = new(.17f, -.53f);
+        public const float ProtagonistDetailHeight = 1.48f;
+
         [Serializable]
         public sealed class CharacterLook
         {
             public Texture2D overviewPortrait;
             public Texture2D detailPortrait;
+            [Tooltip("已有完整构图时优先平铺此图，保留它的原色和取景。")]
+            public Texture2D preferredDetail;
             [Tooltip("缺少完整独立图层时采用的整幅静态详情，若包含人物则不重复叠加肖像。")]
             public Texture2D staticDetail;
             public Texture2D rimMask;
@@ -60,8 +65,9 @@ namespace Ossastra.UI.GameMenu
         public CharacterLook hero = new()
         {
             overviewAnchor = new Vector2(.415f, .05f),
-            detailAnchor = new Vector2(.60f, .005f),
+            detailAnchor = ProtagonistDetailAnchor,
             zoomFocus = new Vector2(.416f, .56f),
+            detailHeight = ProtagonistDetailHeight,
             lightColor = new Color(.18f, .42f, .91f, 1f),
             fogColor = new Color(.23f, .34f, .53f, 1f)
         };

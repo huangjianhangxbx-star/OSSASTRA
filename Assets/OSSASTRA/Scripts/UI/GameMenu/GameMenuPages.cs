@@ -187,19 +187,17 @@ namespace Ossastra.UI.GameMenu
 
         private static void EquipmentPage(MenuPageBuilder v, bool useCharacterStage)
         {
+            if (useCharacterStage)
+            {
+                EquipmentRightPanel(v);
+                return;
+            }
             var body = v.Body;
             Locked(v);
             v.Label(body, PresentationCharacterLabel, "主角 · 装备展示（样例资料）",
                 68, 183, 625, 38, 24, Muted);
-            var detail = useCharacterStage
-                ? new Detail(v, body, 1438, 212, 418, true)
-                : new Detail(v, body, 1248, 173, 591, true);
+            var detail = new Detail(v, body, 1248, 173, 591, true);
             var controls = body;
-            if (useCharacterStage)
-            {
-                controls = Box(body, "Equipment controls", 25, 85, 1085, 968);
-                controls.localScale = Vector3.one * .71f;
-            }
             var views = new RectTransform[EquipmentTabs.Length];
             var focus = new Action[EquipmentTabs.Length];
             int current = 0;
@@ -228,7 +226,7 @@ namespace Ossastra.UI.GameMenu
                 click.Clicked = () => { select(); Show(availableTab); };
             }
 
-            var attributes = Box(controls, "Equipment attributes", 726, useCharacterStage ? 197 : 136, 353, 341);
+            var attributes = Box(controls, "Equipment attributes", 726, 136, 353, 341);
             Image(attributes, new Color32(14, 25, 28, 138));
             v.Rule(attributes, 5, 0, 343, Line, false);
             Stats(v, attributes, 25, 22, 277, 48);
@@ -252,6 +250,74 @@ namespace Ossastra.UI.GameMenu
             }
 
             indicators = Tabs(v, controls, EquipmentTabs, 62, 508, 984, Show);
+            v.Nav.ChangeContext = delta => { Show(current + delta); return true; };
+            Show(0);
+        }
+
+        // 1920×1080：左侧留给独立舞台，右栏从 x1100 开始；y340..395 由根菜单放置真实主副手读数。
+        private static void EquipmentRightPanel(MenuPageBuilder v)
+        {
+            var body = v.Body;
+            v.Label(body, PresentationCharacterLabel, "主角 · 装备展示（样例资料）",
+                1100, 180, 540, 34, 24, Muted);
+            v.Label(body, "Read-only label", "只读 · 无法更换", 1656, 182, 194, 32, 22,
+                new Color32(255, 117, 117, 255), TextAnchor.MiddleRight);
+            var detail = new Detail(v, body, 1450, 486, 400, compact: true);
+            var views = new RectTransform[EquipmentTabs.Length];
+            var focus = new Action[EquipmentTabs.Length];
+            int current = 0;
+            Action<int> indicators = null;
+
+            void Show(int index)
+            {
+                current = (index + views.Length) % views.Length;
+                for (int i = 0; i < views.Length; i++) views[i].gameObject.SetActive(i == current);
+                indicators?.Invoke(current);
+                detail.Show(null);
+                focus[current]?.Invoke();
+            }
+
+            for (int index = 0; index < 4; index++)
+            {
+                int availableTab = Mathf.Clamp(index - 1, 0, EquipmentTabs.Length - 1);
+                float x = 1100 + index * 104;
+                v.Label(body, "Equipment mark", new[] { "◈", "L", "R", "○" }[index],
+                    x, 218, 80, 24, 20, Muted, TextAnchor.MiddleCenter);
+                var mount = v.Slot(body, "Equipment mount " + (index + 1), null, "equipment", x, 247, 80);
+                var select = v.Button(mount, () => detail.Show(null), () => Show(availableTab));
+                mount.GetComponent<MenuPagePointer>().Clicked = () => { select(); Show(availableTab); };
+            }
+
+            v.Label(body, "Equipment sample attributes", "属性 · 展示样例", 1548, 215, 300, 26, 21, Muted);
+            for (int index = 0; index < AttributeNames.Length; index++)
+            {
+                var row = Box(body, "Attribute " + AttributeNames[index],
+                    1548 + index % 2 * 154, 246 + index / 2 * 29, 146, 28);
+                v.Label(row, "Attribute name", AttributeNames[index], 0, 0, 82, 28, 18, Muted);
+                v.Label(row, "Attribute value", AttributeValues[index], 82, 0, 64, 28, 22,
+                    TextColor, TextAnchor.MiddleRight);
+            }
+            v.Rule(body, 1100, 333, 750, Line, false);
+            v.Rule(body, 1100, 400, 750, Line, false);
+
+            for (int category = 0; category < views.Length; category++)
+            {
+                var group = Box(body, "Equipment category " + EquipmentTabs[category], 1100, 486, 326, 194);
+                views[category] = group;
+                for (int index = 0; index < Equipment[category].Length; index++)
+                {
+                    var item = Equipment[category][index];
+                    var row = Box(group, "Equipment item " + item.Id, 0, index * 88, 326, 74);
+                    Image(row, Row);
+                    v.Slot(row, "Equipment example", item, "equipment", 8, 13, 48);
+                    v.Label(row, "Equipment name", item.Title, 72, 0, 238, 74, 22);
+                    var select = v.Button(row, () => detail.Show(item));
+                    if (index == 0) focus[category] = select;
+                }
+            }
+            v.Label(body, "Equipment sample boundary", "此处为装备资料样例。\n查看分类不会更换真实装备。",
+                1100, 706, 326, 82, 20, Muted, TextAnchor.UpperLeft);
+            indicators = Tabs(v, body, EquipmentTabs, 1100, 410, 750, Show, compact: true);
             v.Nav.ChangeContext = delta => { Show(current + delta); return true; };
             Show(0);
         }
@@ -355,20 +421,22 @@ namespace Ossastra.UI.GameMenu
         }
 
         private static Action<int> Tabs(MenuPageBuilder v, RectTransform parent, string[] texts,
-            float x, float y, float width, Action<int> select)
+            float x, float y, float width, Action<int> select, bool compact = false)
         {
             var tabs = Box(parent, "Subpage navigation", x, y, width, 58);
             v.Rule(tabs, 0, 55, width);
-            v.Keycap(tabs, "1", width * .12f, 1);
-            v.Keycap(tabs, "3", width * .83f, 1);
+            v.Keycap(tabs, "1", compact ? 0 : width * .12f, 1);
+            v.Keycap(tabs, "3", compact ? width - 36 : width * .83f, 1);
             var markers = new RectTransform[texts.Length];
             var labels = new UnityEngine.UI.Text[texts.Length];
             for (int i = 0; i < texts.Length; i++)
             {
                 var index = i;
-                var center = width * (.30f + (i + .5f) * .43f / texts.Length);
-                var hit = Box(tabs, "Subpage-" + texts[i], center - 70, 0, 140, 43);
-                labels[i] = v.Label(hit, "Label", texts[i], 0, 0, 140, 43, 28, Silver, TextAnchor.MiddleCenter);
+                float cell = (width - 120) / texts.Length;
+                float center = compact ? 60 + (i + .5f) * cell : width * (.30f + (i + .5f) * .43f / texts.Length);
+                float hitWidth = compact ? Mathf.Min(186, cell - 24) : 140;
+                var hit = Box(tabs, "Subpage-" + texts[i], center - hitWidth * .5f, 0, hitWidth, 43);
+                labels[i] = v.Label(hit, "Label", texts[i], 0, 0, hitWidth, 43, compact ? 25 : 28, Silver, TextAnchor.MiddleCenter);
                 v.Click(hit, () => select(index));
                 Diamond(tabs, "Tab outline", center, 56, 8, Silver);
                 Diamond(tabs, "Tab inactive center", center, 56, 6, SlotFace);
@@ -421,9 +489,26 @@ namespace Ossastra.UI.GameMenu
             private readonly UnityEngine.UI.Image illustration;
 
             internal Detail(MenuPageBuilder v, RectTransform parent, float x, float y, float width,
-                bool art = true, bool document = false)
+                bool art = true, bool document = false, bool compact = false)
             {
                 view = v;
+                if (compact)
+                {
+                    var inspection = Box(parent, "Item details", x, y, width, 494);
+                    kind = v.Label(inspection, "Item category", "装备", 0, 0, width, 28, 23, Muted);
+                    title = v.Label(inspection, "Item title", "", 0, 37, width, 42, 30);
+                    v.Rule(inspection, 0, 86, width, Line, false);
+                    illustration = v.Art(inspection, "Detail icon", "empty", 0, 104, 72, 72);
+                    symbol = v.Label(inspection, "Detail symbol", "", 0, 102, 72, 74, 38,
+                        Silver, TextAnchor.MiddleCenter);
+                    badge = v.Label(inspection, "Item usage or quantity", "", 96, 110, width - 96, 34, 22,
+                        TextColor, TextAnchor.MiddleRight);
+                    summary = v.Label(inspection, "Item description", "", 0, 191, width, 128, 24,
+                        TextColor, TextAnchor.UpperLeft);
+                    note = v.Label(inspection, "Item flavor text", "", 0, 328, width, 146, 22,
+                        Cyan, TextAnchor.UpperLeft);
+                    return;
+                }
                 var detail = Box(parent, "Item details", x, y, width, 844);
                 float header = art ? 230 : 0;
                 if (art)

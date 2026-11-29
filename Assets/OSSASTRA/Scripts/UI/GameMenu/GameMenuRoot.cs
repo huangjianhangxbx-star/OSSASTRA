@@ -1,6 +1,6 @@
 /*
  * 脚本：GameMenuRoot
- * 功能：管理七页导航、双人总览和装备详情的表现提交，提供声音设置入口。
+ * 功能：管理七页导航、双人总览和装备详情，在详情中把菜单控件集中在画面右侧。
  * 边界：输入捕获属于 MenuInputAdapter。角色选择只读取队伍身份和展示资产。
  */
 using System;
@@ -51,6 +51,9 @@ namespace Ossastra.UI.GameMenu
         private readonly Image[] nodes = new Image[7];
         private readonly Image[] tabLights = new Image[7];
         private Text previousHint, nextHint, footerHint, closeHint;
+        private Text soundHint, saveHint;
+        private RectTransform top, footer;
+        private Image topRail, upperRule, lowerRule;
         private Func<bool> saveAndReturn;
         private GameObject previousFocus;
         private CharacterControlCoordinator party;
@@ -62,6 +65,7 @@ namespace Ossastra.UI.GameMenu
         private Text heroChoice, partnerChoice, equippedHands;
         private Action focusHeroChoice, focusPartnerChoice;
         private bool displayedPartner, showingTarget;
+        private bool detailShell;
         private string currentDetailActorId;
         private static string lastDetailActorId;
         private bool built, externalOverlay = true, gamepad;
@@ -310,6 +314,7 @@ namespace Ossastra.UI.GameMenu
             bool stagePage = HasCharacterStage && (index == OverviewPage || index == EquipmentPage);
             legacyBackdrop.gameObject.SetActive(!stagePage);
             if (surface != null) surface.color = stagePage ? Color.black : surfaceColor;
+            LayoutShell(stagePage && index == EquipmentPage);
             if (HasCharacterStage)
             {
                 characterStage.SetVisible(stagePage);
@@ -416,14 +421,18 @@ namespace Ossastra.UI.GameMenu
             if (fog != null) Draw(bg, "Mist", 0, 422, 1920, 658, fog, new Color(.29f,.47f,.52f,.28f));
             if (vignette != null) Draw(bg, "Vignette", 0, 0, 1920, 1080, vignette, new Color(0f,0f,0f,.36f));
 
-            var top = NewRect("Top tabs", composition, 0, 0, 1920, 118);
+            top = NewRect("Top tabs", composition, 0, 0, 1920, 118);
             Sprite line = theme.Get("tabs.line");
             if (line == null)
             {
-                Draw(top, "Upper rule", 54, 89, 1812, 1, null, theme.Muted);
-                Draw(top, "Lower rule", 54, 105, 1812, 1, null, theme.Muted);
+                upperRule = Draw(top, "Upper rule", 54, 89, 1812, 1, null, theme.Muted);
+                lowerRule = Draw(top, "Lower rule", 54, 105, 1812, 1, null, theme.Muted);
             }
-            else Draw(top, "Top rail", 43, 56, 1834, 55, line, new Color(1,1,1,.8f)).type = Image.Type.Sliced;
+            else
+            {
+                topRail = Draw(top, "Top rail", 43, 56, 1834, 55, line, new Color(1,1,1,.8f));
+                topRail.type = Image.Type.Sliced;
+            }
 
             for (int i = 0; i < Titles.Length; i++)
             {
@@ -448,14 +457,47 @@ namespace Ossastra.UI.GameMenu
 
             previousHint = Key(top, "Previous tab", 124, 41, -1);
             nextHint = Key(top, "Next tab", 1749, 41, 1);
-            var footer = NewRect("Footer", composition, 0, 1018, 1920, 62);
-            ClickableLabel(footer, "Sound settings", 44, 8, 146, 38, "声音设置", () => AudioRequested?.Invoke(), theme.Muted);
+            footer = NewRect("Footer", composition, 0, 1018, 1920, 62);
+            soundHint = ClickableLabel(footer, "Sound settings", 44, 8, 146, 38, "声音设置", () => AudioRequested?.Invoke(), theme.Muted);
             if (saveAndReturn != null)
-                ClickableLabel(footer, "Save and return", 198, 8, 214, 38, "保存并返回标题",
+                saveHint = ClickableLabel(footer, "Save and return", 198, 8, 214, 38, "保存并返回标题",
                     () => { if (saveAndReturn()) Close(); }, theme.Muted);
             closeHint = ClickableLabel(footer, "Close", 1715, 8, 153, 38, "", () => Cancel(), theme.Text);
             footerHint = Label(footer, "Context shortcuts", 425, 6, 1279, 40, "", 23, theme.Text);
             footerHint.alignment = TextAnchor.MiddleRight;
+        }
+
+        private void LayoutShell(bool detail)
+        {
+            if (detailShell == detail) return;
+            detailShell = detail;
+
+            // 复用原来的按钮与页签，切画面时只换坐标，保留它们的输入和焦点。
+            Place(top, detail ? 1048 : 0, 0, detail ? 836 : 1920, 118);
+            if (topRail != null) Place(topRail.rectTransform, detail ? 0 : 43, 56, detail ? 836 : 1834, 55);
+            if (upperRule != null)
+            {
+                Place(upperRule.rectTransform, detail ? 0 : 54, 89, detail ? 836 : 1812, 1);
+                Place(lowerRule.rectTransform, detail ? 0 : 54, 105, detail ? 836 : 1812, 1);
+            }
+            for (int i = 0; i < tabLabels.Length; i++)
+            {
+                var tab = (RectTransform)tabLabels[i].transform.parent;
+                float width = detail ? 86 : 160;
+                Place(tab, detail ? 54 + i * 106 : 216 + i * 221, 22, width, 91);
+                Place(tabLabels[i].rectTransform, 0, 9, width, 55);
+                tabLabels[i].fontSize = detail ? 25 : 30;
+                Place(tabLights[i].rectTransform, detail ? 2 : 20, -2, detail ? 82 : 120, 86);
+                Place(nodes[i].rectTransform, (width - 18) * .5f, 69, 18, 18);
+            }
+            Place((RectTransform)previousHint.transform.parent, detail ? 2 : 124, 41, 46, 36);
+            Place((RectTransform)nextHint.transform.parent, detail ? 790 : 1749, 41, 46, 36);
+
+            Place(footer, detail ? 1070 : 0, detail ? 976 : 1018, detail ? 794 : 1920, detail ? 104 : 62);
+            Place((RectTransform)soundHint.transform.parent, detail ? 0 : 44, detail ? 50 : 8, 146, 38);
+            if (saveHint != null) Place((RectTransform)saveHint.transform.parent, detail ? 158 : 198, detail ? 50 : 8, 214, 38);
+            Place((RectTransform)closeHint.transform.parent, detail ? 641 : 1715, detail ? 50 : 8, 153, 38);
+            Place(footerHint.rectTransform, detail ? 0 : 425, 6, detail ? 794 : 1279, 40);
         }
 
         private void BuildCharacterPresentationControls()
@@ -463,11 +505,11 @@ namespace Ossastra.UI.GameMenu
             surface = overlay.GetComponent<Image>();
             if (surface != null) surfaceColor = surface.color;
             var equipment = pageRoots[EquipmentPage];
-            heroChoice = ClickableLabel(equipment, "Protagonist choice", 754, 117, 194, 49, "主角",
+            heroChoice = ClickableLabel(equipment, "Protagonist choice", 1100, 117, 194, 49, "主角",
                 () => RequestCharacter(false), theme.Accent);
-            partnerChoice = ClickableLabel(equipment, "Partner choice", 972, 117, 194, 49, "芙蕾茜娅",
+            partnerChoice = ClickableLabel(equipment, "Partner choice", 1306, 117, 194, 49, "芙蕾茜娅",
                 () => RequestCharacter(true), theme.Text);
-            equippedHands = Label(equipment, "Equipped hands", 68, 355, 505, 48, "", 22, theme.Text);
+            equippedHands = Label(equipment, "Equipped hands", 1100, 343, 745, 45, "", 22, theme.Text);
             equippedHands.alignment = TextAnchor.MiddleLeft;
             focusHeroChoice = RegisterChoice(heroChoice, false);
             focusPartnerChoice = RegisterChoice(partnerChoice, true);
@@ -547,9 +589,14 @@ namespace Ossastra.UI.GameMenu
             var rect = (RectTransform)new GameObject(name, typeof(RectTransform)).transform;
             rect.SetParent(parent, false);
             rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
+            Place(rect, x, y, width, height);
+            return rect;
+        }
+
+        private static void Place(RectTransform rect, float x, float y, float width, float height)
+        {
             rect.anchoredPosition = new Vector2(x, -y);
             rect.sizeDelta = new Vector2(width, height);
-            return rect;
         }
     }
 }

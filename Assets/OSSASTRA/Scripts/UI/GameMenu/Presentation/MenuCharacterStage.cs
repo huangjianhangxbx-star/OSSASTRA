@@ -67,7 +67,7 @@ namespace Ossastra.UI.GameMenu
             nearWall = Art(detail, "Foreground wall");
             detailPortrait = Art(detail, "Detail portrait", portraitEdge);
             rim = Art(detail, "Portrait rim light", portraitEdge);
-            staticDetail = Art(detail, "Static detail fallback");
+            staticDetail = Art(detail, "Full detail art");
 
             ShowOverview(false);
             SetVisible(false);
@@ -170,9 +170,12 @@ namespace Ossastra.UI.GameMenu
             if (profile == null) return;
             var look = partnerDetail ? profile.partner : profile.hero;
             if (look == null) return;
-            bool fullStill = look.staticDetail != null && (!profile.HasDetailWalls ||
-                (look.detailPortrait == null && look.overviewPortrait == null));
-            SetArt(staticDetail, fullStill ? look.staticDetail : null, Color.white);
+            var fullArt = look.preferredDetail;
+            if (fullArt == null && (!profile.HasDetailWalls || (look.detailPortrait == null && look.overviewPortrait == null)))
+                fullArt = look.staticDetail;
+            bool fullStill = fullArt != null;
+            // 整图铺满画布，角色和墙雾已经包含在画面内。
+            SetArt(staticDetail, fullArt, Color.white);
 
             float time = profile.motionEnabled ? ambientTime : 0f;
             float amplitude = profile.motionEnabled ? profile.parallaxPixels : 0f;

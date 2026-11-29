@@ -40,6 +40,7 @@ namespace Ossastra.Development.Editor
             var wall = Load("OverviewWall");
             var protagonist = Load("Protagonist");
             var partner = Load("Freycia");
+            var exactPartnerDetail = LoadPreferredDetail();
             var far = Load("WallFar");
             var midFar = Load("WallMidFar");
             var midNear = Load("WallMidNear");
@@ -57,6 +58,10 @@ namespace Ossastra.Development.Editor
             changed |= Fill(ref profile.hero.detailPortrait, protagonist);
             changed |= Fill(ref profile.partner.overviewPortrait, partner);
             changed |= Fill(ref profile.partner.detailPortrait, partner);
+            bool addedPreferredDetail = Fill(ref profile.partner.preferredDetail, exactPartnerDetail);
+            changed |= addedPreferredDetail;
+            if (addedPreferredDetail && !created && profile.hero.detailPortrait == protagonist)
+                changed |= MigrateProtagonistFraming(profile.hero);
             changed |= Fill(ref profile.wallFar, far);
             changed |= Fill(ref profile.wallMidFar, midFar);
             changed |= Fill(ref profile.wallMidNear, midNear);
@@ -70,6 +75,40 @@ namespace Ossastra.Development.Editor
                 AssetDatabase.SaveAssetIfDirty(profile);
             }
             return profile;
+        }
+
+        private static bool MigrateProtagonistFraming(MenuCharacterPresentationProfile.CharacterLook look)
+        {
+            // 仅迁移首版默认及正式样板的旧右侧取景，保留其他已保存的构图。
+            if (!Mathf.Approximately(look.detailAnchor.y, .005f)) return false;
+            bool formerDefault = Mathf.Approximately(look.detailAnchor.x, .715f) && Mathf.Approximately(look.detailHeight, .92f);
+            bool formerAdventure = Mathf.Approximately(look.detailAnchor.x, .6f) && Mathf.Approximately(look.detailHeight, .8f);
+            if (!formerDefault && !formerAdventure) return false;
+            look.detailAnchor = MenuCharacterPresentationProfile.ProtagonistDetailAnchor;
+            look.detailHeight = MenuCharacterPresentationProfile.ProtagonistDetailHeight;
+            return true;
+        }
+
+        private static Texture2D LoadPreferredDetail()
+        {
+            string path = Art + "FreyciaDetail.png";
+            if (AssetImporter.GetAtPath(path) is not TextureImporter importer) return null;
+            if (importer.maxTextureSize < 2048 || importer.npotScale != TextureImporterNPOTScale.None ||
+                importer.textureCompression != TextureImporterCompression.Uncompressed || !importer.sRGBTexture ||
+                importer.mipmapEnabled || importer.wrapMode != TextureWrapMode.Clamp || importer.alphaIsTransparency ||
+                importer.textureType != TextureImporterType.Default)
+            {
+                importer.maxTextureSize = Mathf.Max(importer.maxTextureSize, 2048);
+                importer.npotScale = TextureImporterNPOTScale.None;
+                importer.textureCompression = TextureImporterCompression.Uncompressed;
+                importer.sRGBTexture = true;
+                importer.mipmapEnabled = false;
+                importer.wrapMode = TextureWrapMode.Clamp;
+                importer.alphaIsTransparency = false;
+                importer.textureType = TextureImporterType.Default;
+                importer.SaveAndReimport();
+            }
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
         private static Texture2D Load(string name)
@@ -94,7 +133,7 @@ namespace Ossastra.Development.Editor
 
         private static bool Fill(ref Texture2D slot, Texture2D texture)
         {
-            if (slot != null) return false;
+            if (slot != null || texture == null) return false;
             slot = texture;
             return true;
         }
