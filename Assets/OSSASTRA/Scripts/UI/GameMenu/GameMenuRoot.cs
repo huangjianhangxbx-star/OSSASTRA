@@ -217,15 +217,19 @@ namespace Ossastra.UI.GameMenu
         internal void SetPresentationPointer(Vector2 screenPoint, bool valid, bool snap)
         {
             if (!HasCharacterStage || !externalOverlay) return;
-            float target = 0f;
-            var bounds = composition.rect;
+            var surfaceRect = (RectTransform)overlay.transform;
+            var bounds = surfaceRect.rect;
             var eventCamera = rootCanvas != null && rootCanvas.renderMode != RenderMode.ScreenSpaceOverlay
                 ? rootCanvas.worldCamera : null;
+            // 全屏菜单接收横向坐标，越过画面边缘时仍保留同侧最大位移。
             if (valid && !gamepad && bounds.width > 0f &&
-                RectTransformUtility.ScreenPointToLocalPointInRectangle(composition, screenPoint, eventCamera, out var local) &&
-                bounds.Contains(local))
-                target = Mathf.Clamp((local.x - bounds.center.x) / (bounds.width * .5f), -1f, 1f);
-            characterStage.SetPointer(target, snap);
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(surfaceRect, screenPoint, eventCamera, out var local))
+            {
+                float target = Mathf.Clamp((local.x - bounds.center.x) / (bounds.width * .5f), -1f, 1f);
+                characterStage.SetPointer(target, snap);
+            }
+            else if (snap)
+                characterStage.SetPointer(0f, snap: true);
         }
 
         private void SelectPage(int index)

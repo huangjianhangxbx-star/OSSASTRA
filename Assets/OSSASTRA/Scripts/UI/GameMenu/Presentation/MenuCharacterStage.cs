@@ -315,6 +315,7 @@ namespace Ossastra.UI.GameMenu
             MoveLayer(midFarWall.rectTransform, profile.midPointerPixels * .8f, time, amplitude * .48f, .29f, .9f);
             MoveLayer(midNearWall.rectTransform, profile.midPointerPixels, time, amplitude * .71f, .41f, 1.4f);
             MoveLayer(nearWall.rectTransform, profile.nearPointerPixels, time, amplitude, .34f, .2f);
+            SetHorizontalBleed(nearWall, registered ? EdgeReserve(profile.nearPointerPixels, amplitude) : 0f);
             MoveLayer(farFlowers.rectTransform, profile.farPointerPixels * 1.25f, time, amplitude * .21f, .26f, 1.4f);
             MoveLayer(midFlowers.rectTransform, profile.midPointerPixels, time, amplitude * .44f, .32f, 2.3f);
             MoveLayer(farFog.rectTransform, profile.farPointerPixels * 1.4f, time, amplitude * 1.06f, .13f, 2.1f);
@@ -327,7 +328,7 @@ namespace Ossastra.UI.GameMenu
             PlacePortrait(detailPortrait, useLayers ? look : null, false, Color.white);
             SetPulse(rim, useLayers && detailPortrait.enabled ? look.rimMask : null, look.lightColor,
                 (gain - 1f) * .48f * Mathf.Clamp01(profile.rimStrength * 2f));
-            if (rim.enabled) PlaceDetailPortrait(rim.rectTransform, detailPortrait.texture, look);
+            if (rim.enabled) PlaceDetailPortrait(rim, detailPortrait.texture, look);
             SetPosition(portraitDepth, new Vector2(PointerOffset(profile.portraitPointerPixels), 0f));
         }
 
@@ -359,13 +360,15 @@ namespace Ossastra.UI.GameMenu
             SetArt(image, texture, tint);
             if (texture == null) return;
             if (isOverview) FitPortrait(image.rectTransform, texture, look.overviewAnchor, look.overviewHeight);
-            else PlaceDetailPortrait(image.rectTransform, texture, look);
+            else PlaceDetailPortrait(image, texture, look);
         }
 
-        private void PlaceDetailPortrait(RectTransform rect, Texture texture, MenuCharacterPresentationProfile.CharacterLook look)
+        private void PlaceDetailPortrait(RawImage image, Texture texture, MenuCharacterPresentationProfile.CharacterLook look)
         {
+            var rect = image.rectTransform;
             if (!look.detailPortraitUsesCanvas || look.detailPortrait == null)
             {
+                SetHorizontalBleed(image, 0f);
                 FitPortrait(rect, texture, look.detailAnchor, look.detailHeight);
                 return;
             }
@@ -376,7 +379,7 @@ namespace Ossastra.UI.GameMenu
             }
             var center = new Vector2(.5f, .5f);
             if (rect.pivot != center) rect.pivot = center;
-            if (rect.sizeDelta != Vector2.zero) rect.sizeDelta = Vector2.zero;
+            SetHorizontalBleed(image, EdgeReserve(profile.portraitPointerPixels));
             SetPosition(rect, Vector2.zero);
         }
 
@@ -413,6 +416,19 @@ namespace Ossastra.UI.GameMenu
 
         private float PointerOffset(float pixels) => appliedPointer * profile.pointerDirection * pixels * (Root.rect.height / 1080f);
 
+        private float EdgeReserve(float pointerPixels, float ambientPixels = 0f)
+            => (pointerPixels * Mathf.Abs(profile.pointerDirection) + ambientPixels + 1f) * (Root.rect.height / 1080f);
+
+        private void SetHorizontalBleed(RawImage image, float margin)
+        {
+            // 使用导入的 Clamp 边缘留出横向位移余量，画布内的原像素仍按原比例取样。
+            float uvMargin = Root.rect.width > 0f ? margin / Root.rect.width : 0f;
+            var uv = new Rect(-uvMargin, 0f, 1f + 2f * uvMargin, 1f);
+            var size = new Vector2(2f * margin, 0f);
+            if (image.rectTransform.sizeDelta != size) image.rectTransform.sizeDelta = size;
+            if (image.uvRect != uv) image.uvRect = uv;
+        }
+
         private void MoveLayer(RectTransform rect, float pointerPixels, float time, float amplitude, float rate, float phase,
             bool keepCovered = false)
         {
@@ -422,9 +438,11 @@ namespace Ossastra.UI.GameMenu
             Vector2 shift = new(PointerOffset(pointerPixels) + drift * Mathf.Sin(time * rate + phase),
                 drift * .37f * Mathf.Sin(time * rate * .73f + phase + 1.2f));
             // 不透边的底图只补足最大位移，统一扩大两轴，保持原图比例。
-            float margin = keepCovered ? (pointerPixels * Mathf.Abs(profile.pointerDirection) + amplitude + 1f) * pixels : 0f;
-            Vector2 extent = size.x > 0f ? size * (2f * margin / size.x) : Vector2.zero;
-            if (rect.sizeDelta != extent) rect.sizeDelta = extent;
+            if (keepCovered && size.x > 0f)
+            {
+                Vector2 extent = size * (2f * EdgeReserve(pointerPixels, amplitude) / size.x);
+                if (rect.sizeDelta != extent) rect.sizeDelta = extent;
+            }
             SetPosition(rect, shift);
         }
 
