@@ -4,6 +4,8 @@
 
 对话按发言节点显示说话者，左侧固定显示芙蕾茜娅。进入商店后沿用三列交易和既有账本，保留动态模糊；返回主页后恢复立绘。
 
+在 Unity 直接对正式地图点 Play，也可以按 **J** 调试。直跑时的背包改动、对话选择和交易只在本次 Play 生效。正式档继续从标题进入。
+
 ## 调整取景
 
 选择 `Assets/OSSASTRA/SideView/Resources/Commerce/FreyciaInteractionPortrait.asset`。在 Inspector 调整屏幕锚点、裁剪区域位置、裁剪范围、立绘偏移与缩放。打开互动时可以直接看到调整效果。确认后在 Unity 保存对应的资产。背景模糊、降采样倍数、压暗和淡入淡出也在这份 Profile。

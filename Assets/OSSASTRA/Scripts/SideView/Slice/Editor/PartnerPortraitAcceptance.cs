@@ -24,6 +24,7 @@ namespace Ossastra.SideView.Slice.Editor
     internal static class PartnerPortraitAcceptance
     {
         private const string Armed = "OSSASTRA.PortraitAcceptance.Armed";
+        private const string DirectMap = "OSSASTRA.PortraitAcceptance.DirectMap";
         private const string Previous = "OSSASTRA.PortraitAcceptance.Previous";
         private const string Result = "OSSASTRA.PortraitAcceptance.Result";
         private static IEnumerator<Func<bool>> steps;
@@ -42,6 +43,7 @@ namespace Ossastra.SideView.Slice.Editor
                 if (change == PlayModeStateChange.EnteredEditMode)
                 {
                     SessionState.EraseBool(Armed);
+                    SessionState.EraseBool(DirectMap);
                     var previous = SessionState.GetString(Previous, "");
                     EditorSceneManager.playModeStartScene = string.IsNullOrEmpty(previous)
                         ? null : AssetDatabase.LoadAssetAtPath<SceneAsset>(previous);
@@ -51,11 +53,18 @@ namespace Ossastra.SideView.Slice.Editor
         }
 
         [MenuItem("OSSASTRA/交互/自动验证芙蕾立绘")]
-        private static void Begin()
+        private static void Begin() => Begin(false);
+
+        [MenuItem("OSSASTRA/交互/自动验证地图直跑立绘")]
+        private static void BeginDirect() => Begin(true);
+
+        private static void Begin(bool directMap)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || SceneManager.GetActiveScene().isDirty) return;
-            var title = AssetDatabase.LoadAssetAtPath<SceneAsset>(SliceSceneCatalog.TitleScenePath);
-            Require(title != null, "标题缺失");
+            var start = AssetDatabase.LoadAssetAtPath<SceneAsset>(
+                directMap ? SliceSceneCatalog.Tut01ScenePath : SliceSceneCatalog.TitleScenePath);
+            Require(start != null, "验证入口缺失");
+            SessionState.SetBool(DirectMap, directMap);
             SessionState.SetBool(Armed, true);
             SessionState.SetString(Result, "运行中");
             var previous = SessionState.GetBool("UIX.Portrait.OwnPlay", false)
@@ -64,7 +73,7 @@ namespace Ossastra.SideView.Slice.Editor
             SessionState.EraseBool("UIX.Portrait.OwnPlay");
             SessionState.EraseString("UIX.Portrait.PreviousPlayStart");
             SessionState.SetString(Previous, previous);
-            EditorSceneManager.playModeStartScene = title;
+            EditorSceneManager.playModeStartScene = start;
             EditorApplication.isPlaying = true;
         }
 
@@ -78,7 +87,7 @@ namespace Ossastra.SideView.Slice.Editor
                     throw new InvalidOperationException("等待验收步骤超时，当前场景 " + SceneManager.GetActiveScene().name +
                         "，状态 " + SideViewSliceSessionFlow.Instance?.Status);
                 if (waiting != null && !waiting()) return;
-                steps ??= Verify();
+                steps ??= SessionState.GetBool(DirectMap, false) ? VerifyDirectMap() : Verify();
                 if (!steps.MoveNext()) { Finish(null); return; }
                 waiting = steps.Current;
                 deadline = EditorApplication.timeSinceStartup + 18;
@@ -231,6 +240,61 @@ namespace Ossastra.SideView.Slice.Editor
                 SideViewPortraitBlur.LastRenderedFrame < 0, "跨场旧界面或背景未释放");
             Require(next.Capture().dialogueFlags.Contains("sample.dialogue.choiceA"), "跨场未读回对话标记");
             Log("现有实体门跨入 Tut_02，Commerce 恢复且旧 UI 清理通过");
+        }
+
+        private static IEnumerator<Func<bool>> VerifyDirectMap()
+        {
+            CommerceService commerce = null;
+            yield return () => SceneManager.GetActiveScene().path == SliceSceneCatalog.Tut01ScenePath &&
+                (commerce = Object.FindObjectOfType<CommerceService>()) != null && commerce.inventory.Ready;
+            Require(SideViewSliceSessionFlow.Instance == null && !commerce.Ready && commerce.SaveStatus == null &&
+                commerce.SavePath == null && commerce.Economy != null, "地图直跑没有建立独立内存交易会话");
+
+            var party = commerce.inventory.Coordinator;
+            var protagonist = party.Characters.Single(actor => actor.ActorId == "temporary-a");
+            var partner = party.Characters.Single(actor => actor.ActorId == "temporary-b");
+            var ui = commerce.userInterface;
+            Require(ui != null, "缺少角色交互 UI");
+            keyboard = InputSystem.AddDevice<Keyboard>();
+            foreach (var current in new[] { protagonist, partner })
+            {
+                PairNear(party, current, current == protagonist ? partner : protagonist);
+                yield return Frames(6);
+                Require(commerce.CanOpenPartnerRole, "直跑缺少互动提示或不可交互");
+                yield return Pulse(Key.J);
+                yield return () => ui.IsOpen && SideViewPortraitBlur.LastRenderedFrame >= 0;
+                Require(ui.TargetId == "merchant:florecia-personal" && party.Current == current &&
+                    Object.FindObjectOfType<CharacterPortraitView>()?.HasSpine == true, "直跑未显示实际角色立绘");
+                ui.OpenTargetDialogue();
+                Require(ui.IsDialogueOpen, "直跑对话没打开");
+                yield return Frames(3);
+                yield return Pulse(Key.Escape);
+                yield return () => ui.IsOpen && !ui.IsDialogueOpen;
+                ui.OpenTargetShop();
+                yield return () => ui.IsTrading;
+                var shop = commerce.ReadShop();
+                Require(shop.available && shop.items.Length > 0 && !shop.canRetrySave, "直跑个人店没有有效货架");
+                if (current == partner)
+                {
+                    var firstItem = shop.items[0];
+                    var ledger = commerce.inventory.Ledger;
+                    if (shop.affordableCurrency < firstItem.unitPrice)
+                        Require(ledger.Grant("safe", "trade-coin", (int)firstItem.unitPrice).Ok, "直跑测试钱币未放入安全箱");
+                    foreach (var initial in ledger.Items.Where(row => row.Location.ContainerId == "team"))
+                        Require(ledger.Transfer(ledger.Plan(initial.Id, "external")).Ok, "直跑测试团队包未腾出格子");
+                    var quote = commerce.QuotePurchase(firstItem.definitionId, 1);
+                    Require(quote.ok, "直跑买入报价失败：" + quote.reason);
+                    Require(commerce.Confirm(quote.token).ok, "直跑成交失败");
+                    Require(commerce.SaveStatus == null && commerce.SavePath == null, "直跑成交访问了正式档案");
+                }
+                yield return Frames(3);
+                yield return Pulse(Key.Escape);
+                yield return () => ui.IsOpen && !ui.IsTrading;
+                yield return Pulse(Key.Escape);
+                yield return () => !ui.IsOpen && !current.GetComponent<CharacterInputHandler>().InventoryCaptured;
+                Require(SideViewPortraitBlur.LastRenderedFrame < 0 && party.Current == current, "直跑退出后界面或主控异常");
+            }
+            Log("直跑双向 J、Spine/模糊、对话、内存成交、档案隔离与退出通过");
         }
 
         private static bool Ready(string path)

@@ -37,7 +37,10 @@ namespace Ossastra.Commerce.Runtime
         [Min(.25f)] public float checkpointSeconds=3;
         public CommerceEconomy Economy {get;private set;}
         public CommerceSaveStatus SaveStatus=>saves?.Status;
-        public bool Ready=>isActiveAndEnabled&&initialized&&inventory!=null&&inventory.Ready;
+        // 地图直跑只启用内存互动，换区与其他持久化参与者仍读取正式就绪状态。
+        public bool Ready=>saves!=null&&InteractionReady;
+        private bool InteractionReady=>isActiveAndEnabled&&initialized&&inventory!=null&&inventory.Ready;
+        private bool CanEditCommerce=>editorInventoryPreview||saves?.Status.CanEdit==true;
         public string Diagnostic {get;private set;}="尚未初始化";
         public string SavePath=>store?.PathForProfile(profileId);
         public long Revision=>revision;
@@ -108,7 +111,7 @@ namespace Ossastra.Commerce.Runtime
             protagonist = null;
             partner = null;
             actor = null;
-            if (!Ready || !uiReady || closing || flushInProgress || !saves.Status.CanEdit ||
+            if (!InteractionReady || !uiReady || closing || flushInProgress || !CanEditCommerce ||
                 !partnerMerchant || userInterface.IsOpen || !inventoryView.IsPresentationReady ||
                 inventoryView.IsOpen || inventoryView.HasCommerceCapture || inventoryView.BlocksInventoryShortcuts)
                 return false;
@@ -253,7 +256,7 @@ namespace Ossastra.Commerce.Runtime
             if(inventory==null){Diagnostic="CommerceService缺少InventorySession";enabled=false;return;}
             inventory.ConfigureStartupAdapter(this);
             // 禁用交易只撤下交易入口；普通背包继续可用。保存故障仍须守住同一编辑门。
-            inventory.ConfigureEditGate(()=>editorInventoryPreview||(saves!=null&&saves.Status.CanEdit));
+            inventory.ConfigureEditGate(()=>CanEditCommerce);
         }
         /// <summary>不把坏档当空档。所有配置及身份先校验，恢复成功之前没有初始物品授予。</summary>
         public bool RestoreOrSeed(InventorySession session,out bool seed,out string error)
@@ -272,7 +275,8 @@ namespace Ossastra.Commerce.Runtime
                     {
                         session.SetActiveMap(mapId);
                         editorInventoryPreview = true;
-                        Diagnostic = "编辑器地图直跑：背包仅在本次 Play 生效。";
+                        if (partnerMerchant) RegisterEconomy(session);
+                        Diagnostic = "编辑器地图直跑：背包及已配置的角色互动仅在本次 Play 生效。";
                         seed = true;
                         return true;
                     }
@@ -286,14 +290,7 @@ namespace Ossastra.Commerce.Runtime
                 if(merchants==null)throw new InvalidOperationException("商人实例列表缺失");
                 if(worldContainers==null||worldContainers.Any(c=>c==null||string.IsNullOrWhiteSpace(c.instanceId))||worldContainers.Select(c=>c.instanceId).Distinct().Count()!=worldContainers.Length)
                     throw new InvalidOperationException("箱子代理缺失或稳定ID重复；没有自动改写ID");
-                Economy=new CommerceEconomy(session.Ledger,this);
-                foreach(var catalog in merchantCatalog??Array.Empty<MerchantDefinitionSO>())
-                {if(catalog==null)throw new InvalidOperationException("全局商店目录缺失");Economy.RegisterDefinition(catalog.Freeze());}
-                foreach(var merchant in merchants)
-                {
-                    if(merchant==null||merchant.definition==null||string.IsNullOrWhiteSpace(merchant.Id)||targets.ContainsKey(merchant.Id))throw new InvalidOperationException("商人ID重复/缺失或模板未接入；没有自动改写ID");
-                    targets.Add(merchant.Id,merchant);Economy.RegisterMerchant(merchant.definition.Freeze(),merchant.Id);
-                }
+                RegisterEconomy(session);
                 session.SetActiveMap(mapId);
                 store=new CommerceFileSaveStore(string.IsNullOrWhiteSpace(saveDirectory)?System.IO.Path.Combine(Application.persistentDataPath,"Commerce"):saveDirectory);
                 CommerceRuntimeSnapshot decoded=null;
@@ -346,6 +343,17 @@ namespace Ossastra.Commerce.Runtime
             catch(Exception ex){error=Diagnostic=ex.Message;Debug.LogError("[COM-01] "+error,this);return false;}
             finally{restoring=false;}
         }
+        private void RegisterEconomy(InventorySession session)
+        {
+            Economy=new CommerceEconomy(session.Ledger,this);
+            foreach(var catalog in merchantCatalog??Array.Empty<MerchantDefinitionSO>())
+            {if(catalog==null)throw new InvalidOperationException("全局商店目录缺失");Economy.RegisterDefinition(catalog.Freeze());}
+            foreach(var merchant in merchants)
+            {
+                if(merchant==null||merchant.definition==null||string.IsNullOrWhiteSpace(merchant.Id)||targets.ContainsKey(merchant.Id))throw new InvalidOperationException("商人ID重复/缺失或模板未接入；没有自动改写ID");
+                targets.Add(merchant.Id,merchant);Economy.RegisterMerchant(merchant.definition.Freeze(),merchant.Id);
+            }
+        }
         private string ValidateSnapshot(CommerceRuntimeSnapshot value,string[] actors)
         {
             if(value==null||value.schema!=2||value.revision<0||value.revision==long.MaxValue||value.economy==null||value.economy.merchants==null||value.inventoryRuntime==null||value.dialogueFlags==null||value.merchantIds==null||value.ownerIds==null)return "经济快照字段或版本损坏";
@@ -368,8 +376,10 @@ namespace Ossastra.Commerce.Runtime
         }
         public void OnInventoryReady(InventorySession session)
         {
-            if(saves==null||Economy==null)return;
-            initialized=true;inventory.RuntimeChanged+=MarkDirty;Economy.Changed+=MarkDirty;snapshotParticipants.Changed+=MarkDirty;
+            if(Economy==null)return;
+            initialized=true;
+            if(saves==null)return;
+            inventory.RuntimeChanged+=MarkDirty;Economy.Changed+=MarkDirty;snapshotParticipants.Changed+=MarkDirty;
             MarkDirty();RequestSave();nextCheckpoint=Time.unscaledTime+checkpointSeconds;
         }
         private void MarkDirty()
@@ -381,7 +391,7 @@ namespace Ossastra.Commerce.Runtime
         {
             if(!uiReady&&inventoryView!=null&&inventoryView.Skin!=null&&userInterface!=null)
             {userInterface.Initialize(inventoryView,inventoryView.Skin,this);uiReady=true;}
-            if(!Ready)
+            if(!InteractionReady)
             {
                 if(uiReady)userInterface.SetPersistenceStatus(editorInventoryPreview ? Diagnostic :
                     "经济模块未启用；没有重新授予物品。\n"+Diagnostic,false);
@@ -398,7 +408,7 @@ namespace Ossastra.Commerce.Runtime
                     userInterface?.Close();
                     if (currentActor != null) CloseSession();
                 }
-                if(Time.unscaledTime>=nextCheckpoint)
+                if(saves!=null&&Time.unscaledTime>=nextCheckpoint)
                 {
                     nextCheckpoint=Time.unscaledTime+checkpointSeconds;
                     if(Economy.SimulationTime>lastSavedSimulation){MarkDirty();RequestSave();}
@@ -406,8 +416,9 @@ namespace Ossastra.Commerce.Runtime
             }
             if(userInterface!=null)
             {
-                var s=saves.Status;
-                userInterface.SetPersistenceStatus(s.HasFailure?"内存变更尚未保存；交易/背包编辑暂锁定，战斗继续。\n"+s.LastError:s.IsSaving?"经济资料保存中…":null,s.HasFailure);
+                var s=saves?.Status;
+                if(s==null)userInterface.SetPersistenceStatus(Diagnostic,false);
+                else userInterface.SetPersistenceStatus(s.HasFailure?"内存变更尚未保存；交易/背包编辑暂锁定，战斗继续。\n"+s.LastError:s.IsSaving?"经济资料保存中…":null,s.HasFailure);
             }
         }
         public CommerceRuntimeSnapshot Capture()
@@ -520,14 +531,14 @@ namespace Ossastra.Commerce.Runtime
         public CommerceAccess Check(string actorId,string merchantId,long generation)
         {
             var actor=inventory==null?null:inventory.Coordinator.Current;
-            var allowed=Ready&&saves!=null&&saves.Status.CanEdit&&generation==sessionGeneration&&actor!=null&&actor.ActorId==actorId&&
+            var allowed=InteractionReady&&CanEditCommerce&&generation==sessionGeneration&&actor!=null&&actor.ActorId==actorId&&
                 actor.IsAlive&&!actor.IsSimulationSuspended&&targets.TryGetValue(merchantId??"",out var target)&&
                 IsSessionTargetAccessible(target, actor);
             var payment=new List<string>{"team","safe"};if(inventory!=null&&inventory.CanAccess("reserve"))payment.Add("reserve");
             return new CommerceAccess(allowed,allowed?null:"商人、距离/视线、控制会话或保存状态已失效",inventory?.Ledger?.AccessGeneration??0,payment.ToArray(),"team","team",payment.ToArray());
         }
         private bool IsSessionTargetAccessible(MerchantShop target, CharacterRoot actor) =>
-            target && (target == partnerMerchant ? IsPartnerRole(target.Id) && IsPartnerSessionValid() : TargetAccessible(target, actor));
+            target && (target == partnerMerchant ? IsPartnerRole(target.Id) && IsPartnerSessionValid() : !editorInventoryPreview && TargetAccessible(target, actor));
 
         private bool TargetAccessible(MerchantShop target,CharacterRoot actor)
         {
@@ -546,9 +557,9 @@ namespace Ossastra.Commerce.Runtime
         }
         public MerchantShop NearestTarget()
         {
-            if(!Ready||!uiReady||!saves.Status.CanEdit)return null;
+            if(!InteractionReady||!uiReady||!CanEditCommerce)return null;
             var actor=inventory.Coordinator.Current;return targets.Values.Where(t=>t == partnerMerchant
-                ? actor != t.GetComponent<CharacterRoot>() && CanOpenPartnerRole : TargetAccessible(t,actor)).OrderBy(t=>(t.transform.position-actor.transform.position).sqrMagnitude).ThenBy(t=>t.Id,StringComparer.Ordinal).FirstOrDefault();
+                ? actor != t.GetComponent<CharacterRoot>() && CanOpenPartnerRole : !editorInventoryPreview && TargetAccessible(t,actor)).OrderBy(t=>(t.transform.position-actor.transform.position).sqrMagnitude).ThenBy(t=>t.Id,StringComparer.Ordinal).FirstOrDefault();
         }
         public bool OpenRole(MerchantShop target)
         {
@@ -559,7 +570,7 @@ namespace Ossastra.Commerce.Runtime
             CloseSession();currentActor=inventory.Coordinator.Current.ActorId;currentTarget=target.Id;sessionGeneration++;
             return userInterface.OpenRoleMenu(target.Id,target.displayName,TargetScreenPosition(target.Id),target.personalShop);
         }
-        public bool IsTargetValid(string targetId)=>Ready&&targets.TryGetValue(targetId??"",out var target)&&
+        public bool IsTargetValid(string targetId)=>InteractionReady&&targets.TryGetValue(targetId??"",out var target)&&
             IsSessionTargetAccessible(target,inventory.Coordinator.Current)&&
             (currentActor==null||currentActor==inventory.Coordinator.Current?.ActorId);
         public Vector2 TargetScreenPosition(string targetId)
@@ -574,13 +585,13 @@ namespace Ossastra.Commerce.Runtime
         public CommerceShopPresentation ReadShop()
         {
             if(currentTarget==null||!targets.TryGetValue(currentTarget,out var target)||!IsTargetValid(currentTarget))return new CommerceShopPresentation{reason="商店不可访问"};
-            var state=Economy.Merchant(currentTarget);var definition=target.definition.Freeze();var status=saves.Status;
-            var balance=status.CanEdit?Economy.Balance(currentActor,currentTarget,sessionGeneration):inventory.Ledger.Items.Where(i=>i.DefinitionId=="trade-coin"&&new[]{"team","safe","reserve"}.Contains(i.Location.ContainerId)&&inventory.CanAccess(i.Location.ContainerId)).Sum(i=>(long)i.Quantity);
+            var state=Economy.Merchant(currentTarget);var definition=target.definition.Freeze();var status=saves?.Status;
+            var balance=CanEditCommerce?Economy.Balance(currentActor,currentTarget,sessionGeneration):inventory.Ledger.Items.Where(i=>i.DefinitionId=="trade-coin"&&new[]{"team","safe","reserve"}.Contains(i.Location.ContainerId)&&inventory.CanAccess(i.Location.ContainerId)).Sum(i=>(long)i.Quantity);
             var displayName = target == partnerMerchant && definition.Id.StartsWith("sample-", StringComparison.Ordinal)
                 ? target.displayName + " · SAMPLE" : target.displayName;
-            return new CommerceShopPresentation{available=true,merchantId=currentTarget,displayName=displayName,reason=status.CanEdit?null:status.LastError,
+            return new CommerceShopPresentation{available=true,merchantId=currentTarget,displayName=displayName,reason=CanEditCommerce?null:status?.LastError,
                 revision=state.revision,refreshSeconds=Math.Max(0,state.nextRefresh-Economy.SimulationTime),affordableCurrency=balance,
-                currencySources="实体钱币：团队包 → 安全箱 → 当前可访问备用包",saveStatus=status.HasFailure?"保存失败：当前内存变更尚未落盘\n"+status.LastError:status.IsSaving?"保存中…":status.IsSaved?"已保存":"待保存",canRetrySave=status.HasFailure,
+                currencySources="实体钱币：团队包 → 安全箱 → 当前可访问备用包",saveStatus=status==null?"仅本次 Play 生效":status.HasFailure?"保存失败：当前内存变更尚未落盘\n"+status.LastError:status.IsSaving?"保存中…":status.IsSaved?"已保存":"待保存",canRetrySave=status?.HasFailure==true,
                 items=definition.Goods.Where(g=>g.BuyPrice>=0).Select(g=>{var d=inventory.Definition(g.DefinitionId);var stock=state.stock.Single(s=>s.definitionId==g.DefinitionId).quantity;
                     return new CommerceItemPresentation{definitionId=g.DefinitionId,displayName=d.displayName,description=d.description,category=d.category,rarity=d.rarity.ToString(),icon=d.icon,
                         stock=stock,width=d.width,height=d.height,maxStack=d.maxStack,unitPrice=g.BuyPrice,unitWeightGrams=d.unitWeightGrams,canBuy=stock>0,reason=stock>0?null:"暂时售罄"};}).ToArray()};
