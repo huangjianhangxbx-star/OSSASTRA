@@ -21,7 +21,7 @@ namespace Ossastra.Commerce.Runtime
     public enum CommerceStartupIntent { Any, New, Continue }
     [DefaultExecutionOrder(-200)]
     [DisallowMultipleComponent]
-    public sealed class CommerceService:MonoBehaviour,IInventoryStartupAdapter,ICommerceAccessPolicy,ICommercePresentationHost
+    public sealed class CommerceService:MonoBehaviour,IInventoryStartupAdapter,ICommerceAccessPolicy,ICommercePresentationHost,ICommercePartnerPresentationHost
     {
         public InventorySession inventory;
         public InventoryView inventoryView;
@@ -41,6 +41,14 @@ namespace Ossastra.Commerce.Runtime
         public string Diagnostic {get;private set;}="尚未初始化";
         public string SavePath=>store?.PathForProfile(profileId);
         public long Revision=>revision;
+        private MerchantShop partnerMerchant;
+        private CombatEngagementSession partnerEngagement;
+        private string partnerProtagonistId, partnerActorId;
+        private float partnerXRange, partnerYRange;
+        private PartnerInteraction partnerInteraction;
+        private string[] addedPartnerItemIds = Array.Empty<string>();
+        private string AddedPartnerDefinition => partnerMerchant ? partnerMerchant.definition.definitionId : null;
+
         public CommerceStartupIntent StartupIntent {get;private set;}=CommerceStartupIntent.Any;
         public void ConfigureStartup(string selectedProfileId, string selectedSaveDirectory,
             CommerceStartupIntent intent)
@@ -54,6 +62,169 @@ namespace Ossastra.Commerce.Runtime
             StartupIntent=intent;
             startupConfigured=true;
         }
+        /// <summary>正式横版组装在库存启动前指定固定叙事主角、实际伙伴商人及交战观察者。</summary>
+        public void ConfigurePartnerInteraction(string protagonistId, string partnerId, MerchantShop shop,
+            CombatEngagementSession engagement, float xRange = 2.4f, float yRange = .7f,
+            IEnumerable<string> addedItemDefinitionIds = null)
+        {
+            if (initialized || restoring || Economy != null)
+                throw new InvalidOperationException("伙伴互动必须在库存启动前装配。");
+            if (string.IsNullOrWhiteSpace(protagonistId) || string.IsNullOrWhiteSpace(partnerId) ||
+                protagonistId == partnerId || !shop || !shop.personalShop || !shop.definition ||
+                !engagement || engagement.gameObject.scene != gameObject.scene || shop.gameObject.scene != gameObject.scene ||
+                shop.GetComponent<CharacterRoot>()?.ActorId != partnerId ||
+                !(xRange > 0 && xRange < float.PositiveInfinity && yRange > 0 && yRange < float.PositiveInfinity))
+                throw new ArgumentException("伙伴互动需要两个稳定角色、实际个人店、同场交战观察者和有效距离。");
+
+            var additions = (addedItemDefinitionIds ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal).ToArray();
+            var goodsIds = new HashSet<string>((shop.definition.goods ?? Array.Empty<MerchantGoodsConfig>())
+                .Where(goods => goods?.item != null).Select(goods => goods.item.definitionId), StringComparer.Ordinal);
+            if (additions.Any(id => string.IsNullOrWhiteSpace(id) || !goodsIds.Contains(id)))
+                throw new ArgumentException("旧档兼容只允许明确新增的伙伴店商品。");
+
+            addedPartnerItemIds = additions;
+            partnerProtagonistId = protagonistId;
+            partnerActorId = partnerId;
+            partnerMerchant = shop;
+            partnerEngagement = engagement;
+            partnerXRange = xRange;
+            partnerYRange = yRange;
+            merchants ??= Array.Empty<MerchantShop>();
+            if (!merchants.Contains(shop)) merchants = merchants.Append(shop).ToArray();
+        }
+
+        public bool CanOpenPartnerRole => TryGetPartnerInteraction(out _);
+
+        public bool TryGetPartnerInteraction(out CharacterRoot other)
+        {
+            other = null;
+            if (!TryResolvePartner(out var protagonist, out var partner, out var actor)) return false;
+            other = actor == protagonist ? partner : protagonist;
+            return true;
+        }
+
+        private bool TryResolvePartner(out CharacterRoot protagonist, out CharacterRoot partner, out CharacterRoot actor)
+        {
+            protagonist = null;
+            partner = null;
+            actor = null;
+            if (!Ready || !uiReady || closing || flushInProgress || !saves.Status.CanEdit ||
+                !partnerMerchant || userInterface.IsOpen || !inventoryView.IsPresentationReady ||
+                inventoryView.IsOpen || inventoryView.HasCommerceCapture || inventoryView.BlocksInventoryShortcuts)
+                return false;
+            if (!targets.TryGetValue(partnerMerchant.Id ?? "", out var registered) || registered != partnerMerchant)
+                return false;
+
+            var control = inventory.Coordinator;
+            if (!control || control.IsWorldInputCaptured || !control.IsIntentSamplingAllowed) return false;
+            protagonist = control.Characters.FirstOrDefault(c => c && c.ActorId == partnerProtagonistId);
+            partner = control.Characters.FirstOrDefault(c => c && c.ActorId == partnerActorId);
+            actor = control.Current;
+            return (actor == protagonist || actor == partner) && PartnerAvailable(protagonist, partner) &&
+                !protagonist.ActionActive && !partner.ActionActive && protagonist.CanSimulateIntent && partner.CanSimulateIntent &&
+                protagonist.GetComponent<CharacterAbilities>()?.IsBusy != true &&
+                partner.GetComponent<CharacterAbilities>()?.IsBusy != true;
+        }
+
+        public bool TryOpenPartnerRole()
+        {
+            if (!TryResolvePartner(out var protagonist, out var partner, out var actor)) return false;
+            var session = new PartnerInteraction(protagonist, partner, actor, inventory.Coordinator.ControlSelectionRevision);
+            partnerInteraction = session;
+            currentActor = actor.ActorId;
+            currentTarget = partnerMerchant.Id;
+            sessionGeneration++;
+            try
+            {
+                if (!userInterface.OpenRoleMenu(currentTarget, partnerMerchant.displayName,
+                    TargetScreenPosition(currentTarget), partnerMerchant.dialogue != null))
+                {
+                    CloseSession();
+                    return false;
+                }
+
+                session.SetMovementHold(this, true);
+                return true;
+            }
+            catch
+            {
+                userInterface.Close();
+                if (partnerInteraction != null) CloseSession();
+                throw;
+            }
+        }
+
+        private bool PartnerAvailable(CharacterRoot protagonist, CharacterRoot partner)
+        {
+            if (!protagonist || !partner || protagonist == partner || !partnerMerchant ||
+                !partnerMerchant.isActiveAndEnabled || partnerMerchant.gameObject != partner.gameObject ||
+                !partnerEngagement || !partnerEngagement.IsAvailable || partnerEngagement.Engaged ||
+                partnerEngagement.Coordinator != inventory.Coordinator) return false;
+            var scene = gameObject.scene;
+            if (!scene.isLoaded || protagonist.gameObject.scene != scene || partner.gameObject.scene != scene ||
+                !protagonist.isActiveAndEnabled || !partner.isActiveAndEnabled || !protagonist.IsAlive || !partner.IsAlive ||
+                protagonist.IsSimulationSuspended || partner.IsSimulationSuspended ||
+                protagonist.StateMovement?.IsSideView != true || partner.StateMovement?.IsSideView != true ||
+                protagonist.Vitals.IsHitReacting || partner.Vitals.IsHitReacting) return false;
+
+            var delta = partner.transform.position - protagonist.transform.position;
+            return Mathf.Abs(delta.x) <= partnerXRange && Mathf.Abs(delta.y) <= partnerYRange &&
+                MerchantLineClear(protagonist, partnerMerchant);
+        }
+
+        private bool IsPartnerSessionValid()
+        {
+            var session = partnerInteraction;
+            var control = inventory.Coordinator;
+            // 商店会嵌套背包捕获，同一实控身份可继续。其他高优先级模态则终止本会话。
+            return session != null && !closing && !flushInProgress && control &&
+                !control.IsWorldInputCaptured && control.Current == session.Actor &&
+                control.ControlSelectionRevision == session.SelectionRevision &&
+                PartnerAvailable(session.Protagonist, session.Partner) && session.HasSameLiveBodies();
+        }
+
+        public bool IsPartnerRole(string targetId) =>
+            partnerInteraction != null && partnerMerchant && targetId == partnerMerchant.Id && currentTarget == targetId;
+
+        public void ReturnToPartnerMenu()
+        {
+            if (partnerInteraction == null) return;
+            dialogue?.Cancel();
+            dialogue = null;
+            quotes.Clear();
+            sessionGeneration++;
+        }
+
+        private sealed class PartnerInteraction
+        {
+            public readonly CharacterRoot Protagonist, Partner, Actor;
+            private readonly int protagonistLife, partnerLife;
+            private readonly string protagonistHit, partnerHit;
+            public readonly int SelectionRevision;
+
+            public PartnerInteraction(CharacterRoot protagonist, CharacterRoot partner, CharacterRoot actor, int selectionRevision)
+            {
+                Protagonist = protagonist;
+                Partner = partner;
+                Actor = actor;
+                SelectionRevision = selectionRevision;
+                protagonistLife = protagonist.Vitals.LifeRevision;
+                partnerLife = partner.Vitals.LifeRevision;
+                protagonistHit = protagonist.Vitals.LastResult;
+                partnerHit = partner.Vitals.LastResult;
+            }
+
+            public bool HasSameLiveBodies() =>
+                Protagonist.Vitals.LifeRevision == protagonistLife && Partner.Vitals.LifeRevision == partnerLife &&
+                Protagonist.Vitals.LastResult == protagonistHit && Partner.Vitals.LastResult == partnerHit;
+
+            public void SetMovementHold(object owner, bool held)
+            {
+                if (Protagonist) Protagonist.SetCompanionMovementHold(owner, held);
+                if (Partner) Partner.SetCompanionMovementHold(owner, held);
+            }
+        }
+
         private readonly CommerceSnapshotParticipants snapshotParticipants=new CommerceSnapshotParticipants();
         private CommerceFileSaveStore store;
         private CommerceSaveCoordinator saves;
@@ -130,8 +301,11 @@ namespace Ossastra.Commerce.Runtime
                 {
                     try
                     {
-                        if(snapshot.PayloadSchema!=2||snapshot.DefinitionFingerprint!=Economy.DefinitionFingerprint)return "保存格式或商品配置指纹不匹配";
+                        if(snapshot.PayloadSchema!=2||!Economy.MatchesDefinitionFingerprint(snapshot.DefinitionFingerprint, AddedPartnerDefinition, addedPartnerItemIds))
+                            return "保存格式或商品配置指纹不匹配";
                         decoded=CommerceSnapshotCodec.Decode(snapshot.Payload);
+                        if (decoded?.economy?.definitionFingerprint != snapshot.DefinitionFingerprint)
+                            return "经济存档内外配置指纹不一致";
                         return ValidateSnapshot(decoded,actors);
                     }
                     catch(Exception ex){return "经济载荷损坏："+ex.Message;}
@@ -147,7 +321,7 @@ namespace Ossastra.Commerce.Runtime
                     var runtimeCandidate=session.PrepareRuntimeState(decoded.inventoryRuntime,decoded.economy.inventory,out error);
                     if(runtimeCandidate==null)throw new InvalidOperationException(error);
                     if(!snapshotParticipants.TryPrepareRestore(decoded,out var sectionsCandidate,out error))throw new InvalidOperationException(error);
-                    var restored=Economy.Restore(decoded.economy);if(!restored.Ok)throw new InvalidOperationException(restored.Reason);
+                    var restored=Economy.Restore(decoded.economy, AddedPartnerDefinition, addedPartnerItemIds);if(!restored.Ok)throw new InvalidOperationException(restored.Reason);
                     // Start仍在同步启动门内，尚无消费/界面订阅；这之后只发布预分配宿主引用。
                     session.PublishRuntimeState(runtimeCandidate);
                     snapshotParticipants.PublishRestore(sectionsCandidate);
@@ -174,7 +348,7 @@ namespace Ossastra.Commerce.Runtime
         }
         private string ValidateSnapshot(CommerceRuntimeSnapshot value,string[] actors)
         {
-            if(value==null||value.schema!=2||value.revision<0||value.revision==long.MaxValue||value.economy==null||value.inventoryRuntime==null||value.dialogueFlags==null||value.merchantIds==null||value.ownerIds==null)return "经济快照字段或版本损坏";
+            if(value==null||value.schema!=2||value.revision<0||value.revision==long.MaxValue||value.economy==null||value.economy.merchants==null||value.inventoryRuntime==null||value.dialogueFlags==null||value.merchantIds==null||value.ownerIds==null)return "经济快照字段或版本损坏";
             if(!value.ownerIds.OrderBy(x=>x,StringComparer.Ordinal).SequenceEqual(actors.OrderBy(x=>x,StringComparer.Ordinal)))return "存档角色稳定ID与当前队伍不匹配";
             if(value.merchantIds.Any(string.IsNullOrWhiteSpace)||value.merchantIds.Distinct().Count()!=value.merchantIds.Length||!value.merchantIds.OrderBy(x=>x,StringComparer.Ordinal).SequenceEqual(value.economy.merchants.Select(m=>m.instanceId).OrderBy(x=>x,StringComparer.Ordinal)))return "商人实例索引缺失或稳定ID重复";
             foreach(var target in targets.Values)
@@ -186,7 +360,7 @@ namespace Ossastra.Commerce.Runtime
             {
                 foreach(var catalog in merchantCatalog??Array.Empty<MerchantDefinitionSO>())economy.RegisterDefinition(catalog.Freeze());
                 foreach(var target in targets.Values)economy.RegisterMerchant(target.definition.Freeze(),target.Id);
-                var result=economy.Restore(value.economy);if(!result.Ok)return result.Reason;
+                var result=economy.Restore(value.economy, AddedPartnerDefinition, addedPartnerItemIds);if(!result.Ok)return result.Reason;
             }
             var runtimeError=inventory.ValidateRuntimeState(value.inventoryRuntime,value.economy.inventory);
             if(runtimeError!=null)return runtimeError;
@@ -218,7 +392,12 @@ namespace Ossastra.Commerce.Runtime
             if(!closing&&!flushInProgress)
             {
                 Economy.Advance(Time.deltaTime);
-                if(currentActor!=null&&inventory.Coordinator.Current?.ActorId!=currentActor){userInterface?.Close();CloseSession();}
+                if ((partnerInteraction != null && !IsPartnerSessionValid()) ||
+                    (currentActor != null && inventory.Coordinator.Current?.ActorId != currentActor))
+                {
+                    userInterface?.Close();
+                    if (currentActor != null) CloseSession();
+                }
                 if(Time.unscaledTime>=nextCheckpoint)
                 {
                     nextCheckpoint=Time.unscaledTime+checkpointSeconds;
@@ -342,10 +521,14 @@ namespace Ossastra.Commerce.Runtime
         {
             var actor=inventory==null?null:inventory.Coordinator.Current;
             var allowed=Ready&&saves!=null&&saves.Status.CanEdit&&generation==sessionGeneration&&actor!=null&&actor.ActorId==actorId&&
-                actor.IsAlive&&!actor.IsSimulationSuspended&&targets.TryGetValue(merchantId??"",out var target)&&TargetAccessible(target,actor);
+                actor.IsAlive&&!actor.IsSimulationSuspended&&targets.TryGetValue(merchantId??"",out var target)&&
+                IsSessionTargetAccessible(target, actor);
             var payment=new List<string>{"team","safe"};if(inventory!=null&&inventory.CanAccess("reserve"))payment.Add("reserve");
             return new CommerceAccess(allowed,allowed?null:"商人、距离/视线、控制会话或保存状态已失效",inventory?.Ledger?.AccessGeneration??0,payment.ToArray(),"team","team",payment.ToArray());
         }
+        private bool IsSessionTargetAccessible(MerchantShop target, CharacterRoot actor) =>
+            target && (target == partnerMerchant ? IsPartnerRole(target.Id) && IsPartnerSessionValid() : TargetAccessible(target, actor));
+
         private bool TargetAccessible(MerchantShop target,CharacterRoot actor)
         {
             if(target==null||!target.isActiveAndEnabled||actor==null||target.gameObject==actor.gameObject)return false;
@@ -364,17 +547,21 @@ namespace Ossastra.Commerce.Runtime
         public MerchantShop NearestTarget()
         {
             if(!Ready||!uiReady||!saves.Status.CanEdit)return null;
-            var actor=inventory.Coordinator.Current;return targets.Values.Where(t=>TargetAccessible(t,actor)).OrderBy(t=>(t.transform.position-actor.transform.position).sqrMagnitude).ThenBy(t=>t.Id,StringComparer.Ordinal).FirstOrDefault();
+            var actor=inventory.Coordinator.Current;return targets.Values.Where(t=>t == partnerMerchant
+                ? actor != t.GetComponent<CharacterRoot>() && CanOpenPartnerRole : TargetAccessible(t,actor)).OrderBy(t=>(t.transform.position-actor.transform.position).sqrMagnitude).ThenBy(t=>t.Id,StringComparer.Ordinal).FirstOrDefault();
         }
         public bool OpenRole(MerchantShop target)
         {
-            if(target==null||!uiReady)return false;
+            if (target == null || !uiReady) return false;
+            if (target == partnerMerchant) return TryOpenPartnerRole();
+            if (!IsTargetValid(target.Id)) return false;
             userInterface.Close();
             CloseSession();currentActor=inventory.Coordinator.Current.ActorId;currentTarget=target.Id;sessionGeneration++;
             return userInterface.OpenRoleMenu(target.Id,target.displayName,TargetScreenPosition(target.Id),target.personalShop);
         }
-        public bool IsTargetValid(string targetId)=>Ready&&targets.TryGetValue(targetId??"",out var target)&&TargetAccessible(target,inventory.Coordinator.Current)&&
-            (currentActor==null||currentActor==inventory.Coordinator.Current.ActorId);
+        public bool IsTargetValid(string targetId)=>Ready&&targets.TryGetValue(targetId??"",out var target)&&
+            IsSessionTargetAccessible(target,inventory.Coordinator.Current)&&
+            (currentActor==null||currentActor==inventory.Coordinator.Current?.ActorId);
         public Vector2 TargetScreenPosition(string targetId)
         {
             var camera=Camera.main;return camera!=null&&targets.TryGetValue(targetId??"",out var t)?(Vector2)camera.WorldToScreenPoint(t.transform.position):new Vector2(Screen.width/2f,Screen.height/2f);
@@ -389,7 +576,9 @@ namespace Ossastra.Commerce.Runtime
             if(currentTarget==null||!targets.TryGetValue(currentTarget,out var target)||!IsTargetValid(currentTarget))return new CommerceShopPresentation{reason="商店不可访问"};
             var state=Economy.Merchant(currentTarget);var definition=target.definition.Freeze();var status=saves.Status;
             var balance=status.CanEdit?Economy.Balance(currentActor,currentTarget,sessionGeneration):inventory.Ledger.Items.Where(i=>i.DefinitionId=="trade-coin"&&new[]{"team","safe","reserve"}.Contains(i.Location.ContainerId)&&inventory.CanAccess(i.Location.ContainerId)).Sum(i=>(long)i.Quantity);
-            return new CommerceShopPresentation{available=true,merchantId=currentTarget,displayName=target.displayName,reason=status.CanEdit?null:status.LastError,
+            var displayName = target == partnerMerchant && definition.Id.StartsWith("sample-", StringComparison.Ordinal)
+                ? target.displayName + " · SAMPLE" : target.displayName;
+            return new CommerceShopPresentation{available=true,merchantId=currentTarget,displayName=displayName,reason=status.CanEdit?null:status.LastError,
                 revision=state.revision,refreshSeconds=Math.Max(0,state.nextRefresh-Economy.SimulationTime),affordableCurrency=balance,
                 currencySources="实体钱币：团队包 → 安全箱 → 当前可访问备用包",saveStatus=status.HasFailure?"保存失败：当前内存变更尚未落盘\n"+status.LastError:status.IsSaving?"保存中…":status.IsSaved?"已保存":"待保存",canRetrySave=status.HasFailure,
                 items=definition.Goods.Where(g=>g.BuyPrice>=0).Select(g=>{var d=inventory.Definition(g.DefinitionId);var stock=state.stock.Single(s=>s.definitionId==g.DefinitionId).quantity;
@@ -419,6 +608,8 @@ namespace Ossastra.Commerce.Runtime
             if(!IsTargetValid(targetId)||!targets[targetId].personalShop)return new CommerceDialoguePresentation{reason="该目标没有角色对话"};
             if(targets[targetId].dialogue==null)return new CommerceDialoguePresentation{reason="对话内容池未配置"};
             currentTarget=targetId;currentActor=inventory.Coordinator.Current.ActorId;
+            quotes.Clear();
+            sessionGeneration++;
             dialogue=new CommerceDialogue(targets[targetId].dialogue.Freeze(),dialogueFlags,(key,value)=>{MarkDirty();RequestSave();});
             return PresentDialogue(dialogue.Start(targetId));
         }
@@ -429,8 +620,38 @@ namespace Ossastra.Commerce.Runtime
             return PresentDialogue(dialogue.Continue(Math.Max(0,choiceIndex)));
         }
         private CommerceDialoguePresentation PresentDialogue(CommerceDialogueFrame frame)
-            =>new CommerceDialoguePresentation{available=frame.Ok,completed=frame.Completed,speaker=currentTarget!=null&&targets.ContainsKey(currentTarget)?targets[currentTarget].displayName:frame.SpeakerKey,text=frame.Text,choices=frame.Choices,reason=frame.Reason};
-        public void CloseSession(){dialogue?.Cancel();dialogue=null;currentTarget=null;currentActor=null;quotes.Clear();sessionGeneration++;}
+            => new CommerceDialoguePresentation
+            {
+                available = frame.Ok, completed = frame.Completed, hasNext = frame.HasNext,
+                isSample = frame.DefinitionId?.StartsWith("sample.", StringComparison.OrdinalIgnoreCase) == true,
+                speaker = ResolveDialogueSpeaker(frame.SpeakerKey), text = frame.Text,
+                choices = frame.Choices, reason = frame.Reason
+            };
+
+        private string ResolveDialogueSpeaker(string key)
+        {
+            string actorId = key == CommerceDialogueSO.ProtagonistSpeaker ? partnerProtagonistId
+                : key == CommerceDialogueSO.PartnerSpeaker ? partnerActorId : key;
+            if (!string.IsNullOrEmpty(actorId))
+            {
+                var actor = inventory.Coordinator.Characters.FirstOrDefault(c => c && c.ActorId == actorId);
+                if (actor && !string.IsNullOrWhiteSpace(actor.Definition?.displayName)) return actor.Definition.displayName;
+                if (targets.TryGetValue(actorId, out var target)) return target.displayName;
+            }
+            return currentTarget != null && targets.TryGetValue(currentTarget, out var fallback) ? fallback.displayName : key;
+        }
+
+        public void CloseSession()
+        {
+            var session = partnerInteraction;
+            partnerInteraction = null;
+            session?.SetMovementHold(this, false);
+            dialogue?.Cancel();
+            dialogue = null;
+            currentTarget = currentActor = null;
+            quotes.Clear();
+            sessionGeneration++;
+        }
         /// <summary>Unity已将enabled置false时也必须保存；只在主线程捕获，后台仍只处理不可变字节。</summary>
         private void FinalizePersistence(bool closeWriter)
         {

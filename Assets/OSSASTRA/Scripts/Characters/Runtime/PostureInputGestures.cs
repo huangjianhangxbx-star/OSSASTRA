@@ -6,7 +6,7 @@ namespace Ossastra.Characters
     public enum PostureInputCommand
     {
         None, MainHand, Offhand, Jump, Dodge, SkillOne, SkillTwo, SkillThree, WeaponMode,
-        SwitchCharacter, Heal, Interact, QuickSlotOne, QuickSlotTwo, QuickSlotThree, QuickSlotFour
+        SwitchCharacter, Heal, Interact, QuickSlotOne, QuickSlotTwo, QuickSlotThree, QuickSlotFour, PartnerInteract
     }
 
     [Flags]

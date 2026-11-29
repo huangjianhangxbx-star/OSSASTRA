@@ -24,6 +24,12 @@ namespace Ossastra.Commerce.Presentation
         void RetrySave();
     }
 
+    public interface ICommercePartnerPresentationHost
+    {
+        bool IsPartnerRole(string targetId);
+        void ReturnToPartnerMenu();
+    }
+
     [Serializable] public sealed class CommerceItemPresentation
     {
         public string definitionId,displayName,description,category,rarity;
@@ -51,7 +57,7 @@ namespace Ossastra.Commerce.Presentation
     }
     [Serializable] public sealed class CommerceDialoguePresentation
     {
-        public bool available,completed;
+        public bool available,completed,hasNext,isSample;
         public string speaker,text,reason;
         public string[] choices=Array.Empty<string>();
     }

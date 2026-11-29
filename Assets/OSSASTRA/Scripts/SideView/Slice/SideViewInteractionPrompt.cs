@@ -1,5 +1,5 @@
 /*
- * Shows the exact focus selected by InventoryInteraction. This view owns no gameplay input.
+ * 显示交互仲裁选定的目标、伙伴提示和实际按键，不读取或消费玩法输入。
  */
 using Ossastra.Inventory;
 using Ossastra.UI.GameMenu;
@@ -18,10 +18,16 @@ namespace Ossastra.SideView.Slice
         [SerializeField] private Camera worldCamera;
         [SerializeField] private GameMenuTheme theme;
         [SerializeField, Min(0)] private float worldHeight = .85f;
-        private RectTransform canvas, row;
-        private CanvasGroup opacity;
-        private RawImage glyph, arrow;
-        private Text description, key;
+        private RectTransform canvas;
+        private PromptRow worldPrompt, partnerPrompt;
+
+        private sealed class PromptRow
+        {
+            public RectTransform Rect;
+            public CanvasGroup Opacity;
+            public RawImage Glyph, Arrow;
+            public Text Description, Key;
+        }
 
         public bool IsConfigured => source != null && worldCamera != null &&
             source.gameObject.scene == gameObject.scene && worldCamera.gameObject.scene == gameObject.scene;
@@ -38,65 +44,87 @@ namespace Ossastra.SideView.Slice
             if (!IsConfigured) { enabled = false; return; }
             var font = theme != null ? theme.Font : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             canvas = Canvas(transform, "场景交互提示 Canvas", 120, false);
-            row = Node(canvas, "当前目标提示", new Rect(0, 0, 320, 50));
+            worldPrompt = CreateRow("当前目标提示", font);
+            partnerPrompt = CreateRow("伙伴交互提示", font);
+        }
+
+        private PromptRow CreateRow(string name, Font font)
+        {
+            var row = Node(canvas, name, new Rect(0, 0, 320, 50));
             row.anchorMin = row.anchorMax = Vector2.zero;
             row.pivot = new Vector2(0, .5f);
-            opacity = row.gameObject.AddComponent<CanvasGroup>();
             Image(row, "暗底", new Rect(-34, -20, 295, 95), new Color(0, 0, 0, .50f), "TalkGlow").enabled =
                 Art("TalkGlow") != null;
-            glyph = Image(row, "键帽", new Rect(0, 3, 45, 45), Color.white);
-            arrow = ArtImage(row, "推杆方向", new Rect(30, 1, 24, 24), Color.white, "DpadUp");
-            key = Label(row, "绑定", new Rect(0, 0, 54, 50), "", 23, font, TextColor);
-            description = Label(row, "动作", new Rect(58, 0, 262, 50), "", 30, font, TextColor,
-                TextAnchor.MiddleLeft);
-            Shadow(key);
-            Shadow(description);
-            Hide();
+            var result = new PromptRow
+            {
+                Rect = row,
+                Opacity = row.gameObject.AddComponent<CanvasGroup>(),
+                Glyph = Image(row, "键帽", new Rect(0, 3, 45, 45), Color.white),
+                Arrow = ArtImage(row, "推杆方向", new Rect(30, 1, 24, 24), Color.white, "DpadUp"),
+                Key = Label(row, "绑定", new Rect(0, 0, 54, 50), "", 23, font, TextColor),
+                Description = Label(row, "动作", new Rect(58, 0, 262, 50), "", 30, font, TextColor, TextAnchor.MiddleLeft)
+            };
+            Shadow(result.Key);
+            Shadow(result.Description);
+            Hide(result);
+            return result;
         }
 
         private void LateUpdate()
         {
-            if (row == null) return;
-            if (!IsConfigured || !source.TryGetFocus(out var focus))
-            {
-                Hide();
-                return;
-            }
+            if (worldPrompt == null) return;
+            bool hasWorld = IsConfigured && source.TryGetFocus(out var primary) &&
+                Show(worldPrompt, primary, source.PromptAction, source.PromptDirectionalAction, false);
+            bool hasPartner = IsConfigured && source.TryGetPartnerFocus(out var partner) &&
+                Show(partnerPrompt, partner, source.PartnerPromptAction, null, true);
+            if (!hasWorld) Hide(worldPrompt);
+            if (!hasPartner) Hide(partnerPrompt);
+            if (!hasWorld || !hasPartner) return;
 
+            Vector2 separation = partnerPrompt.Rect.anchoredPosition - worldPrompt.Rect.anchoredPosition;
+            if (Mathf.Abs(separation.x) < 270f && Mathf.Abs(separation.y) < 56f)
+                partnerPrompt.Rect.anchoredPosition += Vector2.up * (56f - separation.y);
+        }
+
+        private bool Show(PromptRow row, InventoryInteraction.Focus focus, InputAction action, InputAction direction, bool useKeyboardFallback)
+        {
             var point = worldCamera.WorldToScreenPoint(focus.WorldAnchor + Vector3.up * worldHeight);
             if (point.z <= 0 || !worldCamera.pixelRect.Contains(new Vector2(point.x, point.y)) ||
                 !RectTransformUtility.ScreenPointToLocalPointInRectangle(canvas, point, null, out var local))
-            {
-                Hide();
-                return;
-            }
+                return false;
 
             var device = FindDevice(source);
-            string asset = null;
-            string binding = BindingLabel(source.PromptAction, device, out asset);
+            string binding = BindingLabel(action, device, out string art);
             bool stickUp = false;
-            if (device is Gamepad && source.PromptDirectionalAction != null)
-                binding = DirectionalLabel(source.PromptDirectionalAction, device, out asset, out stickUp);
-            if (string.IsNullOrEmpty(binding)) { Hide(); return; }
+            if (device is Gamepad && direction != null)
+                binding = DirectionalLabel(direction, device, out art, out stickUp);
+            if (string.IsNullOrEmpty(binding) && useKeyboardFallback && device is Gamepad)
+                binding = BindingLabel(action, Keyboard.current, out art);
+            if (string.IsNullOrEmpty(binding)) return false;
 
-            glyph.texture = string.IsNullOrEmpty(asset) ? null : Art(asset);
-            glyph.enabled = glyph.texture != null;
-            arrow.enabled = stickUp && arrow.texture != null;
-            key.enabled = !glyph.enabled;
-            key.text = binding;
-            description.text = focus.Text;
-            row.anchoredPosition = local - canvas.rect.min - new Vector2(54, 0);
-            if (!row.gameObject.activeSelf) row.gameObject.SetActive(true);
-            opacity.alpha = Mathf.MoveTowards(opacity.alpha, 1f, Time.unscaledDeltaTime / .14f);
+            row.Glyph.texture = string.IsNullOrEmpty(art) ? null : Art(art);
+            row.Glyph.enabled = row.Glyph.texture != null;
+            row.Arrow.enabled = stickUp && row.Arrow.texture != null;
+            row.Key.enabled = !row.Glyph.enabled;
+            row.Key.text = binding;
+            row.Description.text = focus.Text;
+            row.Rect.anchoredPosition = local - canvas.rect.min - new Vector2(54, 0);
+            if (!row.Rect.gameObject.activeSelf) row.Rect.gameObject.SetActive(true);
+            row.Opacity.alpha = Mathf.MoveTowards(row.Opacity.alpha, 1f, Time.unscaledDeltaTime / .14f);
+            return true;
         }
 
-        private void OnDisable() => Hide();
+        private void OnDisable()
+        {
+            Hide(worldPrompt);
+            Hide(partnerPrompt);
+        }
 
-        private void Hide()
+        private static void Hide(PromptRow row)
         {
             if (row == null) return;
-            opacity.alpha = 0;
-            row.gameObject.SetActive(false);
+            row.Opacity.alpha = 0;
+            row.Rect.gameObject.SetActive(false);
         }
 
         private static InputDevice FindDevice(InventoryInteraction interaction)

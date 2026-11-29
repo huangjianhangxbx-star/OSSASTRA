@@ -198,13 +198,13 @@ namespace Ossastra.Characters
             bool pressed = false;
             foreach (var device in sampler.Devices)
             {
-                if (device.PosturePad != null)
+                if (device.PosturePad != null && command != PostureInputCommand.PartnerInteract)
                 {
                     bool requested = device.PosturePad.ConsumePress(command);
                     // Left-stick Up remains available to uGUI navigation while a modal is open.
                     pressed |= requested && !allowCapturedInteraction;
                 }
-                else
+                else if (command != PostureInputCommand.PartnerInteract || !device.ConsumedByComposite(action))
                     pressed |= device.ConsumePress(action, device.Button(action));
             }
             return pressed && (!InventoryCaptured || (allowCapturedInteraction && command == PostureInputCommand.Interact));

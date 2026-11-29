@@ -8,7 +8,9 @@ using System;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using Ossastra.UserInterface;
+using Ossastra.WorldRendering.SideView;
 
 namespace Ossastra.Commerce.Presentation
 {
@@ -40,15 +42,50 @@ namespace Ossastra.Commerce.Presentation
         private CommerceDialoguePresentation dialogue;
         private long shelfRevision=long.MinValue;
         private string shelfMerchant,targetName;
-        private int openingFrame=-1,confirmFrame=-1;
+        private int openingFrame=-1,confirmFrame=-1,dialogueFrame=-1;
         private float nextRefresh;
         private bool closing,selectingGood,allowDialogue,isDialogue,quantityWasFocused,sessionOwned;
+        [SerializeField] private CharacterPortraitProfile partnerPortrait;
+        private CharacterPortraitView portraitView;
+        private CharacterPortraitProfile loadedPartnerPortrait;
+        private InputAction interactionBinding;
+        private RectTransform partnerMenu;
+        private UnityEngine.UI.Text partnerName,partnerNotice;
+        private UnityEngine.UI.Button partnerDialogue;
+        private UnityEngine.UI.Text continueLabel;
+        private bool partnerMode,returningToPartnerMenu;
+
         private readonly Color textColor=new Color32(238,233,233,255);
         private readonly Color gold=new Color32(210,190,128,255);
 
         public bool IsOpen=>state.IsOpen;
         public bool IsTrading=>state.IsOpen&&state.IsTrading;
         public bool IsDialogueOpen=>state.IsOpen&&isDialogue;
+        public bool IsPartnerOpen=>state.IsOpen&&partnerMode;
+
+        public void ConfigurePartnerPortrait(CharacterPortraitProfile profile) => partnerPortrait=profile;
+        public void SetInteractionBinding(InputAction action) => interactionBinding=action;
+
+        private CharacterPortraitProfile ActivePartnerPortrait => partnerPortrait != null ? partnerPortrait : loadedPartnerPortrait;
+
+        private string ConfirmBindingLabel => ReadBindingLabel(interactionBinding,"交互键");
+        private string CancelBindingLabel => ReadBindingLabel(inventory?.cancelAction,"取消键");
+
+        private static string ReadBindingLabel(InputAction action,string fallback)
+        {
+            if(action==null)return fallback;
+            for(int i=0;i<action.bindings.Count;i++)
+            {
+                var entry=action.bindings[i];
+                var path=entry.effectivePath;
+                if(!entry.isComposite&&!entry.isPartOfComposite&&path!=null&&path.StartsWith("<Keyboard>",StringComparison.OrdinalIgnoreCase))
+                {
+                    var label=action.GetBindingDisplayString(i);
+                    if(!string.IsNullOrWhiteSpace(label))return label;
+                }
+            }
+            return fallback;
+        }
         public string TargetId=>state.TargetId;
         public string SelectedId=>state.SelectedId;
         public string Notice=>detailNotice==null?null:detailNotice.text;
@@ -77,14 +114,36 @@ namespace Ossastra.Commerce.Presentation
         {
             if(host==null||inventory==null||!inventory.IsPresentationReady||!host.IsTargetValid(targetId))return false;
             Close();inventory.CloseSystemMenu();inventory.SetOpen(false);targetName=displayName;this.allowDialogue=allowDialogue;state.OpenMenu(targetId);sessionOwned=true;openingFrame=Time.frameCount;
-            roleName.text=displayName;menuNotice.text="";SetVisible(roleMenu,true);SetVisible(dialogueWindow,false);SetVisible(shelfWindow,false);SetVisible(detailWindow,false);
-            canvas.gameObject.SetActive(true);barrierCanvas.gameObject.SetActive(true);PositionRoleMenu(screenPoint);
-            SetTradeStatusVisible(false);
+            partnerMode=(host as ICommercePartnerPresentationHost)?.IsPartnerRole(targetId)==true;
+            if(partnerMode&&partnerPortrait==null&&loadedPartnerPortrait==null)
+                loadedPartnerPortrait=Resources.Load<CharacterPortraitProfile>("Commerce/FreyciaInteractionPortrait");
+            roleName.text=displayName;partnerName.text=displayName;
+            SetMenuNotice("");SetVisible(dialogueWindow,false);SetVisible(shelfWindow,false);SetVisible(detailWindow,false);
+            canvas.gameObject.SetActive(true);barrierCanvas.gameObject.SetActive(true);
+            ShowHome(screenPoint);SetTradeStatusVisible(false);
             inventory.SetCommerceInputCapture(this,true,true);
+            if(partnerMode)UpdatePartnerPresentation();
             return true;
         }
 
-        /// <summary>唯一F路由调用；打开窗口同帧只吞掉按下，数字焦点不成交也不漏向世界。</summary>
+        private void ShowHome(Vector2 screenPoint)
+        {
+            SetVisible(roleMenu,!partnerMode);SetVisible(partnerMenu,partnerMode);
+            if(partnerMode)
+            {
+                partnerDialogue.interactable=allowDialogue;
+                PositionPartnerPanels();
+            }
+            else PositionRoleMenu(screenPoint);
+        }
+
+        private void SetMenuNotice(string message)
+        {
+            menuNotice.text=message;
+            partnerNotice.text=message;
+        }
+
+        /// <summary>经唯一世界交互路由受理；开窗同帧和数字编辑期间消费输入。</summary>
         public bool TryConfirmInteraction()
         {
             if(!IsOpen)return false;
@@ -96,22 +155,28 @@ namespace Ossastra.Commerce.Presentation
 
         public void OpenTargetShop()
         {
-            if(!IsOpen||host==null)return;
+            if(!IsOpen||host==null||IsTrading||isDialogue)return;
             var target=state.TargetId;var result=host.OpenShop(target);
-            if(result==null||!result.available){menuNotice.text=result?.reason??"商店暂不可用";return;}
-            if(!inventory.BeginCommerce()){host.CloseSession();menuNotice.text="库存视图未就绪，未打开交易";return;}
+            if(result==null||!result.available){SetMenuNotice(result?.reason??"商店暂不可用");return;}
+            if(!inventory.BeginCommerce())
+            {
+                if(partnerMode)(host as ICommercePartnerPresentationHost)?.ReturnToPartnerMenu();else host.CloseSession();
+                SetMenuNotice("库存视图未就绪，未打开交易");return;
+            }
             state.OpenTrade(target);shop=result;isDialogue=false;quote=null;openingFrame=Time.frameCount;
-            SetVisible(roleMenu,false);SetVisible(dialogueWindow,false);SetVisible(shelfWindow,true);SetVisible(detailWindow,false);
+            SetVisible(roleMenu,false);SetVisible(partnerMenu,false);SetVisible(dialogueWindow,false);SetVisible(shelfWindow,true);SetVisible(detailWindow,false);
+            if(partnerMode)portraitView.Hide(false);
             inventory.SetCommerceInputCapture(this,true,true);RenderShop(true);
             SetTradeStatusVisible(true);
         }
 
         public void OpenTargetDialogue()
         {
-            if(!IsOpen||host==null||!allowDialogue)return;
+            if(!IsOpen||host==null||!allowDialogue||isDialogue||IsTrading)return;
             dialogue=host.StartDialogue(state.TargetId);
-            if(dialogue==null||!dialogue.available){menuNotice.text=dialogue?.reason??"对话暂不可用";return;}
-            isDialogue=true;openingFrame=Time.frameCount;SetVisible(roleMenu,false);SetVisible(dialogueWindow,true);RenderDialogue();
+            if(dialogue==null||!dialogue.available){SetMenuNotice(dialogue?.reason??"对话暂不可用");return;}
+            isDialogue=true;openingFrame=Time.frameCount;
+            SetVisible(roleMenu,false);SetVisible(partnerMenu,false);SetVisible(dialogueWindow,true);RenderDialogue();
             inventory.SetCommerceInputCapture(this,true,true);
         }
 
@@ -134,12 +199,13 @@ namespace Ossastra.Commerce.Presentation
             quantityWasFocused=focused;inventory.SetCommerceQuantityFocus(focused);
             // COM-01 D10：菜单、对话、贸易都捕获移动；普通背包仍使用InventoryView自己的原策略。
             inventory.SetCommerceInputCapture(this,true,true);
-            if(!IsTrading)
+            if(partnerMode)UpdatePartnerPresentation();
+            if(!IsTrading&&!partnerMode)
             {
                 var point=host.TargetScreenPosition(state.TargetId);
                 if(isDialogue)PositionDialogue(point);else PositionRoleMenu(point);
             }
-            else if(Time.unscaledTime>=nextRefresh)
+            else if(IsTrading&&Time.unscaledTime>=nextRefresh)
             {
                 nextRefresh=Time.unscaledTime+.1f;var current=host.ReadShop();
                 if(current==null||!current.available){Close();return;}
@@ -148,6 +214,16 @@ namespace Ossastra.Commerce.Presentation
                 shop=current;RenderShop(false);
                 if(accessChanged&&state.SelectedId!=null)RefreshQuote();
             }
+        }
+
+        private void UpdatePartnerPresentation()
+        {
+            var profile=ActivePartnerPortrait;
+            SideViewPortraitBlur.SetVisible(Camera.main,this,profile!=null?profile.blurStrength:6f,profile!=null?profile.backgroundDim:.28f,
+                profile!=null?profile.blurDownsample:2);
+            if(IsTrading)return;
+            portraitView.Show(profile,canvas.scaleFactor);
+            PositionPartnerPanels();
         }
 
         private void RenderShop(bool force)
@@ -216,12 +292,12 @@ namespace Ossastra.Commerce.Presentation
             itemTags.text=(displayedItem.category??"道具")+"\n品质 "+(displayedItem.rarity??"未配置");
             priceText.text=quote!=null&&quote.ok?"单价 ◈ "+quote.unitPrice+" × "+quote.quantity+" = ◈ "+quote.totalPrice:"暂无有效报价";
             detailNotice.text=quote?.reason??"";confirmButton.interactable=quote!=null&&quote.ok&&!string.IsNullOrEmpty(quote.token);
-            quoteButtonText.text=(state.IsBuying?"F 购买":"F 出售")+(quote!=null&&quote.ok?"\n◈ "+quote.totalPrice+" 钱币":"\n当前不可成交");
+            quoteButtonText.text=ConfirmBindingLabel+(state.IsBuying?" 购买":" 出售")+(quote!=null&&quote.ok?"\n◈ "+quote.totalPrice+" 钱币":"\n当前不可成交");
         }
 
         public void ConfirmSelection()
         {
-            if(!IsTrading||quote==null||!quote.ok||state.QuoteId==null||IsQuantityFocused||confirmFrame==Time.frameCount)return;
+            if(!IsTrading||quote==null||!quote.ok||state.QuoteId==null||IsQuantityFocused||partnerMode&&Time.frameCount<=openingFrame||confirmFrame==Time.frameCount)return;
             confirmFrame=Time.frameCount;var token=state.QuoteId;state.SetQuote(null);confirmButton.interactable=false;
             var result=host.Confirm(token);var message=result?.message??"交易服务没有返回回执";
             inventory.Feedback(message);RefreshQuote();
@@ -237,49 +313,80 @@ namespace Ossastra.Commerce.Presentation
         private void CancelTop()
         {
             if(inventory.HasInventoryDrag){inventory.CancelDrag();return;}
+            if(partnerMode&&(isDialogue||IsTrading&&!state.EditingQuantity&&state.SelectedId==null&&!IsQuantityFocused))
+            {ReturnToPartnerHome();return;}
+            if(IsQuantityFocused&&!state.EditingQuantity)state.BeginQuantityEdit();
             var result=state.Cancel();
             if(result==CommerceCancelResult.Quantity)
             {quantityField.DeactivateInputField();quantityField.SetTextWithoutNotify("1");EventSystem.current?.SetSelectedGameObject(null);quantityWasFocused=false;RefreshQuote();return;}
             if(result==CommerceCancelResult.Selection){selectingGood=true;inventory.Select(null);selectingGood=false;ClearSelection();return;}
             if(result==CommerceCancelResult.Window)Close();
         }
+        private void ReturnToPartnerHome()
+        {
+            var target=state.TargetId;
+            if(string.IsNullOrEmpty(target)||!host.IsTargetValid(target)){Close();return;}
+            (host as ICommercePartnerPresentationHost)?.ReturnToPartnerMenu();
+            if(inventory.IsCommerceOpen)
+            {
+                returningToPartnerMenu=true;
+                try{inventory.EndCommerce();}
+                finally{returningToPartnerMenu=false;}
+            }
+            state.OpenMenu(target);
+            quote=null;shop=null;displayedItem=null;dialogue=null;isDialogue=false;
+            openingFrame=Time.frameCount;quantityWasFocused=false;
+            inventory.SetCommerceQuantityFocus(false);
+            EventSystem.current?.SetSelectedGameObject(null);
+            SetVisible(dialogueWindow,false);SetVisible(shelfWindow,false);SetVisible(detailWindow,false);
+            SetMenuNotice("");SetTradeStatusVisible(false);
+            ShowHome(host.TargetScreenPosition(target));
+            UpdatePartnerPresentation();
+        }
+
         private void AdvanceDialogue(int choice)
         {
-            if(!IsDialogueOpen||Time.frameCount<=openingFrame)return;
-            // 有选项时F不能绕过玩家选择；鼠标明确点击选项后再交给宿主。
+            if(!IsDialogueOpen||Time.frameCount<=openingFrame||dialogueFrame==Time.frameCount)return;
+            // 选项需明确选择；同帧只受理一次推进。
             if(choice<0&&(dialogue?.choices?.Length??0)>0)return;
+            dialogueFrame=Time.frameCount;
             dialogue=host.ContinueDialogue(choice);
-            if(dialogue==null||!dialogue.available||dialogue.completed){Close();return;}
+            if(dialogue==null||!dialogue.available){Close();return;}
+            if(dialogue.completed){if(partnerMode)ReturnToPartnerHome();else Close();return;}
             RenderDialogue();
         }
         private void RenderDialogue()
         {
             dialogueSpeaker.text=dialogue.speaker??targetName;dialogueText.text=dialogue.text??"";
-            dialogueHint.text="SAMPLE · F继续 / Esc退出";
-            foreach(Transform child in dialogueChoices)Destroy(child.gameObject);
+            foreach(Transform child in dialogueChoices){child.gameObject.SetActive(false);Destroy(child.gameObject);}
             var options=dialogue.choices??Array.Empty<string>();
             for(var i=0;i<options.Length;i++){var choice=i;CreateButton(dialogueChoices,"Choice"+i,new Rect(0,i*42,376,36),options[i],()=>AdvanceDialogue(choice));}
-            nextDialogue.gameObject.SetActive(options.Length==0);
+            bool hasOptions=options.Length>0;
+            continueLabel.text=dialogue.hasNext?"继续":"结束";
+            string action=hasOptions?"选择回应":ConfirmBindingLabel+" "+continueLabel.text;
+            dialogueHint.text=(dialogue.isSample?"SAMPLE  ·  ":"")+action+"  ·  "+CancelBindingLabel+(partnerMode?" 返回":" 退出");
+            nextDialogue.gameObject.SetActive(!hasOptions);
             dialogueHint.rectTransform.anchoredPosition=new Vector2(20,-(options.Length==0?200:210+options.Length*42));
             dialogueWindow.sizeDelta=new Vector2(420,260+options.Length*42);
             var frame=dialogueWindow.Find("Frame") as RectTransform;if(frame!=null)frame.sizeDelta=dialogueWindow.sizeDelta;
-            PositionDialogue(host.TargetScreenPosition(state.TargetId));
+            if(partnerMode)PositionPartnerPanels();else PositionDialogue(host.TargetScreenPosition(state.TargetId));
         }
 
         public void Close()
         {
             if(closing)return;closing=true;
             var wasOpen=IsOpen||sessionOwned;sessionOwned=false;state.Close();quote=null;shop=null;displayedItem=null;dialogue=null;isDialogue=false;
+            if(partnerMode){portraitView?.Hide(false);SideViewPortraitBlur.Release(this);partnerMode=false;}
             if(inventory!=null){inventory.SetCommerceQuantityFocus(false);inventory.SetCommerceInputCapture(this,false,false);if(inventory.IsCommerceOpen)inventory.EndCommerce();}
             if(canvas!=null)canvas.gameObject.SetActive(false);if(barrierCanvas!=null)barrierCanvas.gameObject.SetActive(false);
             if(wasOpen)host?.CloseSession();quantityWasFocused=false;closing=false;
         }
-        private void OnInventoryClosed(){if(IsOpen)Close();}
+        private void OnInventoryClosed(){if(IsOpen&&!returningToPartnerMenu)Close();}
         private void SetTradeStatusVisible(bool visible)
         {balanceText.gameObject.SetActive(visible);saveText.gameObject.SetActive(visible);retryButton.gameObject.SetActive(visible&&shop!=null&&shop.canRetrySave);}
         private void UnsubscribeInventory(){inventory.CommerceSelectionChanged-=OnInventorySelected;inventory.CommerceInventoryClosed-=OnInventoryClosed;}
         private void OnApplicationFocus(bool focused){if(!focused)Close();}
-        private void OnDisable(){Close();if(persistenceCanvas!=null)persistenceCanvas.gameObject.SetActive(false);}
+        private void OnDisable(){Close();portraitView?.Hide(true);if(persistenceCanvas!=null)persistenceCanvas.gameObject.SetActive(false);}
         private void OnDestroy(){Close();if(inventory!=null)UnsubscribeInventory();if(font!=null)Destroy(font);if(serif!=null)Destroy(serif);}
         private static void SetVisible(RectTransform rect,bool visible){if(rect!=null)rect.gameObject.SetActive(visible);}
     }

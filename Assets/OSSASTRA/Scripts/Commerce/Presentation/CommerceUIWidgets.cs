@@ -30,7 +30,7 @@ namespace Ossastra.Commerce.Presentation
         {
             var image=CreateImage(parent,name,rect,fill??new Color32(22,30,35,245),skin.slotFill,true);
             CreateImage(image.transform,"Edge",new Rect(0,0,rect.width,rect.height),new Color32(129,155,160,255),skin.slotEdge);
-            var button=image.gameObject.AddComponent<UnityEngine.UI.Button>();button.targetGraphic=image;button.onClick.AddListener(()=>clicked());
+            var button=image.gameObject.AddComponent<UnityEngine.UI.Button>();button.targetGraphic=image;if(clicked==null)button.interactable=false;else button.onClick.AddListener(()=>clicked());
             CreateText(image.transform,"Label",new Rect(5,2,rect.width-10,rect.height-4),caption,14,null,TextAnchor.MiddleCenter);return button;
         }
         private RectTransform CreateWindow(string name,Rect rect,string title,Action close)
@@ -57,13 +57,15 @@ namespace Ossastra.Commerce.Presentation
             CreateMenuEntry("Gift",new Rect(22,161,116,46),"送礼物",CommerceMenuIcon.Gift,()=>menuNotice.text="送礼物 · 后续开放；背包中的给予/收回仍可使用");
             CreateMenuEntry("Equipment",new Rect(91,232,116,46),"角色装备",CommerceMenuIcon.Equipment,()=>menuNotice.text="角色装备菜单 · 后续开放；背包手槽仍可操作");
             menuNotice=CreateText(roleMenu,"Notice",new Rect(-10,285,250,45),"",12,gold,TextAnchor.MiddleCenter);
-            dialogueWindow=CreateWindow("Dialogue",new Rect(500,200,420,300),"对话",Close);
+            BuildPartnerMenu();
+            dialogueWindow=CreateWindow("Dialogue",new Rect(500,200,420,300),"对话",CancelTop);
             dialogueSpeaker=CreateText(dialogueWindow,"Speaker",new Rect(20,48,320,24),"",14,new Color32(195,216,213,255));
             dialogueText=CreateText(dialogueWindow,"DialogueText",new Rect(20,82,380,115),"",18);
             dialogueChoices=Node(dialogueWindow,"Choices",new Rect(20,205,376,170));
             dialogueHint=CreateText(dialogueWindow,"Hint",new Rect(20,200,330,24),"",12,new Color32(156,171,175,255));
             nextDialogue=CreateButton(dialogueWindow,"Continue",new Rect(285,225,115,28),"继续",()=>AdvanceDialogue(-1));
-            shelfWindow=CreateWindow("MerchantShelf",new Rect(941,55,475,470),"",Close);
+            continueLabel=nextDialogue.transform.Find("Label").GetComponent<UnityEngine.UI.Text>();
+            shelfWindow=CreateWindow("MerchantShelf",new Rect(941,55,475,470),"",CloseShopWindow);
             shelfName=shelfWindow.Find("Title").GetComponent<UnityEngine.UI.Text>();shelfName.fontSize=18;shelfName.rectTransform.sizeDelta=new Vector2(360,28);
             refreshText=CreateText(shelfWindow,"Refresh",new Rect(20,45,430,25),"",14,null,TextAnchor.MiddleRight);
             shelfContent=CreateShelfScroll(shelfWindow,new Rect(15,78,445,365));
@@ -94,6 +96,39 @@ namespace Ossastra.Commerce.Presentation
             SetPersistenceStatus(persistenceMessage,persistenceRetryable);persistenceCanvas.gameObject.SetActive(false);
             canvas.gameObject.SetActive(false);barrierCanvas.gameObject.SetActive(false);
         }
+        private void BuildPartnerMenu()
+        {
+            var portraitCanvas=new GameObject("PartnerPortraitCanvas",typeof(RectTransform),typeof(Canvas));
+            portraitCanvas.transform.SetParent(transform,false);
+            portraitView=portraitCanvas.AddComponent<CharacterPortraitView>();
+
+            partnerMenu=CreateImage(surface,"PartnerMenu",new Rect(0,0,420,342),new Color32(12,16,22,239),null,true).rectTransform;
+            CreateImage(partnerMenu,"Accent",new Rect(0,0,420,2),new Color32(193,132,144,255));
+            partnerName=CreateText(partnerMenu,"Name",new Rect(28,23,328,46),"",32,null,TextAnchor.MiddleLeft);
+            CreateButton(partnerMenu,"Close",new Rect(369,24,28,28),"×",Close);
+            CreateImage(partnerMenu,"Separator",new Rect(28,78,364,1),new Color32(176,185,190,82));
+            partnerDialogue=CreateButton(partnerMenu,"Dialogue",new Rect(28,98,364,44),"对话",OpenTargetDialogue);
+            CreateButton(partnerMenu,"Shop",new Rect(28,152,364,44),"个人商店",OpenTargetShop);
+            CreateButton(partnerMenu,"Gift",new Rect(28,214,175,35),"送礼 · 未开放",null);
+            CreateButton(partnerMenu,"Equipment",new Rect(217,214,175,35),"角色装备 · 未开放",null);
+            partnerNotice=CreateText(partnerMenu,"Notice",new Rect(28,271,364,45),"",13,gold);
+            SetVisible(partnerMenu,false);
+        }
+
+        private void PositionPartnerPanels()
+        {
+            float width=Screen.width/canvas.scaleFactor;
+            float height=Screen.height/canvas.scaleFactor;
+            float x=width*.75f-partnerMenu.sizeDelta.x*.5f;
+            partnerMenu.anchoredPosition=new Vector2(x,-(height-partnerMenu.sizeDelta.y)*.5f);
+            dialogueWindow.anchoredPosition=new Vector2(x,-(height-dialogueWindow.sizeDelta.y)*.5f);
+        }
+
+        private void CloseShopWindow()
+        {
+            if(partnerMode)CancelTop();else Close();
+        }
+
         private RectTransform CreateShelfScroll(Transform parent,Rect rect)
         {
             var root=Node(parent,"ShelfScroll",rect);var scroll=root.gameObject.AddComponent<UnityEngine.UI.ScrollRect>();

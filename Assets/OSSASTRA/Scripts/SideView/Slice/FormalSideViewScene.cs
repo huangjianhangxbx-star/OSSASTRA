@@ -5,6 +5,9 @@ using System;
 using System.Linq;
 using Ossastra.Audio;
 using Ossastra.Characters;
+using Ossastra.Combat;
+using Ossastra.Commerce.Presentation;
+using Ossastra.Commerce.Runtime;
 using Ossastra.UserInterface;
 using Ossastra.WorldRendering.SideView;
 using UnityEngine;
@@ -13,6 +16,7 @@ using UnityEngine.SceneManagement;
 
 namespace Ossastra.SideView.Slice
 {
+    [DefaultExecutionOrder(-180)]
     [DisallowMultipleComponent]
     public sealed class FormalSideViewScene : MonoBehaviour
     {
@@ -26,6 +30,52 @@ namespace Ossastra.SideView.Slice
         [SerializeField] private SideViewRenderComparison rendering;
 
         public const string StartingDiveActor = "temporary-b";
+
+        private void Start()
+        {
+            var config = Resources.Load<SideViewPartnerInteractionConfig>("Commerce/FreyciaPartnerInteraction");
+            if (config == null || input == null) return;
+
+            var scene = gameObject.scene;
+            var party = input.control;
+            var commerce = FindActive<CommerceService>(scene);
+            var engagement = ActiveItems<CombatEngagementSession>(scene).SingleOrDefault(value => value.Coordinator == party);
+            var partner = party != null ? party.Characters.FirstOrDefault(value => value != null &&
+                string.Equals(value.ActorId, config.partnerActorId, StringComparison.Ordinal)) : null;
+            if (commerce == null || commerce.inventory == null || partner == null || engagement == null || input.interaction == null ||
+                input.inventory == null || config.merchantDefinition == null || config.dialogue == null)
+            {
+                Debug.LogError("角色交互缺少正式场的 Commerce、队伍、战斗资格、背包或店铺配置。", this);
+                return;
+            }
+
+            var shop = partner.GetComponents<MerchantShop>().SingleOrDefault(value =>
+                string.Equals(value.Id, config.merchantId, StringComparison.Ordinal));
+            if (shop == null)
+            {
+                if (partner.GetComponent<MerchantShop>() != null)
+                {
+                    Debug.LogError("伙伴已有另一份个人店身份，请检查正式场装配。", partner);
+                    return;
+                }
+                shop = partner.gameObject.AddComponent<MerchantShop>();
+                shop.instanceId = config.merchantId;
+                shop.displayName = config.displayName;
+                shop.personalShop = true;
+                shop.definition = config.merchantDefinition;
+                shop.dialogue = config.dialogue;
+            }
+
+            var ui = commerce.userInterface != null ? commerce.userInterface : commerce.GetComponent<CommerceUIRoot>();
+            if (ui == null) ui = commerce.gameObject.AddComponent<CommerceUIRoot>();
+            commerce.inventoryView = input.inventory;
+            commerce.userInterface = ui;
+            ui.ConfigurePartnerPortrait(config.portrait);
+            var addedItems = commerce.inventory.IncludeCatalogItems(shop.definition.goods.Select(goods => goods?.item));
+            commerce.ConfigurePartnerInteraction(config.protagonistActorId, config.partnerActorId, shop,
+                engagement, config.horizontalRange, config.verticalRange, addedItems);
+            input.interaction.BindCommerce(commerce, ui);
+        }
 
         internal static T FindActive<T>(Scene scene) where T : Behaviour
             => ActiveItems<T>(scene).FirstOrDefault();

@@ -1,6 +1,6 @@
 /* 脚本：InventoryInteraction
  * 功能：唯一交互输入上下文；明确类型的散落物优先（手动丢弃/自然奖励），其余从商人、合法容器与篝火中选最近项。
- * 边界：一次按键只提交一个命令；打开角色菜单后由UI消费同一输入，不创建第二套F绑定。
+ * 边界：一次按键只提交一个命令；专属伙伴输入只开窗，现有举动键负责打开普通目标和确认。
  * 协作：距离/LOS/容量仍由会话服务复验，篝火沿原服务，旧场原输入不变。
  */
 using System.Linq;
@@ -44,22 +44,37 @@ namespace Ossastra.Inventory
             }
         }
 
-        private Focus currentFocus;
+        private Focus currentFocus, partnerFocus;
         private CharacterInputHandler focusInput;
         public string Prompt => currentFocus.Text ?? string.Empty;
         public CharacterControlCoordinator Coordinator => session != null ? session.Coordinator : null;
 
+        public void BindCommerce(CommerceService service, CommerceUIRoot window)
+        {
+            commerce = service;
+            commerceUi = window;
+        }
+
+        private bool HasFocusContext => isActiveAndEnabled && focused && session != null && session.Ready &&
+            focusInput != null && focusInput.HasPlayerInput && !focusInput.InventoryCaptured && Coordinator != null &&
+            Coordinator.Current != null && Coordinator.Current.gameObject == focusInput.gameObject;
+
         public bool TryGetFocus(out Focus value)
         {
             value = currentFocus;
-            if (!isActiveAndEnabled || !focused || session == null || !session.Ready ||
-                focusInput == null || !focusInput.HasPlayerInput || focusInput.InventoryCaptured || Coordinator == null ||
-                Coordinator.Current == null || Coordinator.Current.gameObject != focusInput.gameObject)
-                return false;
+            if (!HasFocusContext) return false;
             if (value.Target is SVSliceWorldInteractable target && (target == null || !target.isActiveAndEnabled))
                 return false;
             return value.Target != null && !string.IsNullOrEmpty(value.Text);
         }
+
+        public bool TryGetPartnerFocus(out Focus value)
+        {
+            value = partnerFocus;
+            return HasFocusContext && value.Target is CharacterRoot other && other != null && other.isActiveAndEnabled;
+        }
+
+        public InputAction PartnerPromptAction => focusInput != null ? focusInput.inputLayout?.partnerInteract : null;
 
         public InputAction PromptAction => focusInput != null && focusInput.UsesPostureInputRouting
             ? focusInput.inputLayout.interact : interactAction;
@@ -71,7 +86,7 @@ namespace Ossastra.Inventory
         private void Start(){if(campfire!=null)campfire.SetContextOwner(this);}
         private void Update()
         {
-            currentFocus = default;
+            currentFocus = partnerFocus = default;
             focusInput = null;
             if(session==null||!session.Ready||view==null)return;
             var actor=session.Coordinator.Current;
@@ -79,13 +94,18 @@ namespace Ossastra.Inventory
             var input = actor.GetComponent<CharacterInputHandler>();
             if (input == null) { sampler.Suppress(); return; }
             var layout = input.inputLayout;
+            if (commerceUi != null) commerceUi.SetInteractionBinding(input.UsesPostureInputRouting ? layout.interact : interactAction);
             bool commerceOpen = commerceUi != null && commerceUi.IsOpen;
             bool craftingOpen = crafting != null && crafting.userInterface != null && crafting.userInterface.IsOpen;
             bool windowOwnsInteraction = commerceOpen || craftingOpen;
             bool pressed;
+            bool partnerPressed = false;
             if (input.UsesPostureInputRouting)
+            {
+                partnerPressed = input.TryConsumePostureInput(PostureInputCommand.PartnerInteract);
                 pressed = input.TryConsumePostureInput(PostureInputCommand.Interact, windowOwnsInteraction) &&
                     (windowOwnsInteraction || !actor.StateArbitrator.Movement.TraversalBlocksAttack);
+            }
             else
             {
                 sampler.Synchronize(layout==null?new[]{interactAction}:new[]{interactAction}.Concat(layout.ConfiguredActions()),null,null);
@@ -96,6 +116,13 @@ namespace Ossastra.Inventory
             if(craftingOpen){if(pressed)crafting.userInterface.TryConfirmInteraction();return;}
             if(!input.HasPlayerInput||!actor.CanSimulateIntent||EventSystem.current?.currentSelectedGameObject?.GetComponent<InputField>()?.isFocused==true){sampler.Suppress();return;}
             if (input.UsesPostureInputRouting && actor.StateArbitrator.Movement.TraversalBlocksAttack) return;
+            focusInput = input;
+            if (input.UsesPostureInputRouting && !input.InventoryCaptured && layout.partnerInteract?.bindings.Count > 0 &&
+                commerce != null && commerce.TryGetPartnerInteraction(out var other))
+            {
+                if (partnerPressed && commerce.TryOpenPartnerRole()) return;
+                partnerFocus = new Focus(other, other.transform.position, "伙伴交互");
+            }
             var nearest=session.AccessibleExternal.OrderBy(id=>Vector3.SqrMagnitude((session.ContainerPosition(id)??actor.transform.position)-actor.transform.position)).ToArray();
             var manual=nearest.FirstOrDefault(id=>session.IsLoosePickup(id));
             var merchant=commerce==null?null:commerce.NearestTarget();
@@ -113,7 +140,6 @@ namespace Ossastra.Inventory
                 .OrderBy(target=>(target.transform.position-actor.transform.position).sqrMagnitude).FirstOrDefault();
             var sliceDistance=sliceTarget==null?float.PositiveInfinity:(sliceTarget.transform.position-actor.transform.position).sqrMagnitude;
             var useSlice=sliceTarget!=null&&sliceDistance<stationDistance&&sliceDistance<merchantDistance&&sliceDistance<containerDistance&&sliceDistance<fireDistance;
-            focusInput = input;
             if (manual != null)
                 currentFocus = new Focus(manual, session.ContainerPosition(manual) ?? actor.transform.position, "拾取");
             else if (useSlice)
@@ -127,7 +153,7 @@ namespace Ossastra.Inventory
             else if (nearest.Length > 0)
                 currentFocus = new Focus(nearest[0], session.ContainerPosition(nearest[0]) ?? actor.transform.position, "打开容器");
             if(!pressed)return;
-            // 优先散落条目；容器/篝火分支互斥，绝不对同一次F继续向后派发。
+            // 优先散落条目；容器与篝火分支互斥。
             if(manual!=null)
             {
                 var item=session.Ledger.Items.FirstOrDefault(i=>i.Location.ContainerId==manual);if(item==null)return;

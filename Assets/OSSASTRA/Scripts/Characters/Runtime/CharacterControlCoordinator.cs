@@ -50,6 +50,8 @@ namespace Ossastra.Characters
         public IReadOnlyList<CharacterRoot> Characters => Array.AsReadOnly(characters);
         public string Status { get; private set; } = "未初始化";
         public int ControlRevision { get; private set; }
+        /// <summary>只跟踪实控角色身份的变更，独立于窗口输入捕获。</summary>
+        public int ControlSelectionRevision { get; private set; }
         // 玩家会话共用；切换角色/设备不复制来源记忆，也不因来源变化递增控制代际。
         public PlayerInputSourceState InputSources { get; } = new PlayerInputSourceState();
         public bool IsIntentSamplingAllowed => configured && isActiveAndEnabled && focused && !applicationPaused &&
@@ -187,6 +189,7 @@ namespace Ossastra.Characters
             if (next != previous) next?.ResetHitStopControl();
             Current = null;
             ControlRevision++;
+            if (next != previous) ControlSelectionRevision++;
             foreach (var input in inputs) if (input != null) input.ResetPlayerInput(requireMovementRelease);
             handoverFrame = Time.frameCount;
             Current = next;

@@ -31,9 +31,10 @@ namespace Ossastra.Commerce
         public string Next {get;}
         public string FlagKey {get;}
         public bool FlagValue {get;}
+        public string SpeakerKey {get;}
         public CommerceDialogueChoice[] Choices=>(CommerceDialogueChoice[])choices.Clone();
-        public CommerceDialogueNode(string id,CommerceDialogueNodeKind kind,string text="",string next=null,CommerceDialogueChoice[] choices=null,string flagKey=null,bool flagValue=true)
-        {Id=id;Kind=kind;Text=text??"";Next=next;this.choices=(CommerceDialogueChoice[])(choices??Array.Empty<CommerceDialogueChoice>()).Clone();FlagKey=flagKey;FlagValue=flagValue;}
+        public CommerceDialogueNode(string id,CommerceDialogueNodeKind kind,string text="",string next=null,CommerceDialogueChoice[] choices=null,string flagKey=null,bool flagValue=true,string speakerKey=null)
+        {Id=id;Kind=kind;Text=text??"";Next=next;this.choices=(CommerceDialogueChoice[])(choices??Array.Empty<CommerceDialogueChoice>()).Clone();FlagKey=flagKey;FlagValue=flagValue;SpeakerKey=string.IsNullOrWhiteSpace(speakerKey)?null:speakerKey;}
     }
     public sealed class CommerceDialogueScript
     {
@@ -180,7 +181,7 @@ namespace Ossastra.Commerce
         private CommerceDialogueFrame Snapshot(bool ok=true,string reason=null)
         {
             var choices=IsActive&&current.Kind==CommerceDialogueNodeKind.Choice?current.Choices:Array.Empty<CommerceDialogueChoice>();
-            return new CommerceDialogueFrame(ok,!IsActive,reason,speaker,script?.Id,current?.Id,IsActive?current.Text:"",choices.Select(c=>c.Text).ToArray(),choices.Select(c=>c.Id).ToArray(),
+            return new CommerceDialogueFrame(ok,!IsActive,reason,current?.SpeakerKey??speaker,script?.Id,current?.Id,IsActive?current.Text:"",choices.Select(c=>c.Text).ToArray(),choices.Select(c=>c.Id).ToArray(),
                 IsActive&&(current.Kind==CommerceDialogueNodeKind.Choice||HasPresentationAfter(current.Next)),revision,flags.OrderBy(f=>f,StringComparer.Ordinal).ToArray(),notice);
         }
     }

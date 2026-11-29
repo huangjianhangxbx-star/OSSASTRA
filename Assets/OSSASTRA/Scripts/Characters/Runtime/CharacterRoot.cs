@@ -6,6 +6,7 @@
  * 兼容：没有能力控制端口的历史场继续旧Skills/Guard/Offhand路径，新候选与旧路径互斥。
  */
 using System;
+using System.Collections.Generic;
 using Ossastra.CharacterCore;
 using Ossastra.Combat;
 using UnityEngine;
@@ -164,6 +165,20 @@ namespace Ossastra.Characters
         public event Action<CharacterRoot> Died;
         public CharacterFollow Follow => follow;
         public CharacterIntentKind EffectiveIntentKind => intentSelector == null ? CharacterIntentKind.Neutral : intentSelector.EffectiveKind;
+        private readonly HashSet<object> companionMovementHolds = new HashSet<object>();
+        internal bool CompanionMovementHeld => companionMovementHolds.Count > 0;
+
+        /// <summary>暂停当前角色的主动跟随，保留碰撞、受击与已受理动作。</summary>
+        public void SetCompanionMovementHold(object owner, bool held)
+        {
+            if (owner == null) return;
+            bool previouslyHeld = CompanionMovementHeld;
+            if (held) companionMovementHolds.Add(owner);
+            else companionMovementHolds.Remove(owner);
+            if (previouslyHeld == CompanionMovementHeld) return;
+            follow?.ResetIntent();
+            intentSelector?.Clear();
+        }
 
         /// <summary>角色与可选模块启用后，由场景显式注入游戏相机，不依赖多个Camera.main碰运气。</summary>
         public bool BindViewContext(object owner, ICharacterViewContext context)

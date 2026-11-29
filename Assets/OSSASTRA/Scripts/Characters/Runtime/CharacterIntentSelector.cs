@@ -28,7 +28,7 @@ namespace Ossastra.Characters
             (!managed || (Alive(session) && session.IsIntentSamplingAllowed && session.ControlRevision == sampledRevision)) &&
             // 即使旧场未绑定Director，玩家适配器被撤权也必须立即使外层帧归零。
             (kind != CharacterIntentKind.Player || !(player is ICharacterInputAvailability availability) || availability.HasPlayerInput) &&
-            (kind != CharacterIntentKind.Companion || (Alive(companion) && companion.IsAvailable));
+            (kind != CharacterIntentKind.Companion || (!character.CompanionMovementHeld && Alive(companion) && companion.IsAvailable));
         public CharacterInputFrame CurrentFrame => ValidSample ? frame : default;
         public CharacterIntentKind EffectiveKind => ValidSample ? kind : CharacterIntentKind.Neutral;
 
@@ -53,7 +53,8 @@ namespace Ossastra.Characters
             Clear();
             if (character == null || !character.IsAlive || !character.isActiveAndEnabled) return default;
             var selectedKind=CharacterIntentPolicy.Select(managed, Alive(session) && session.IsIntentSamplingAllowed,
-                Alive(session) && session.Current == character, Alive(companion) && companion.IsAvailable);
+                Alive(session) && session.Current == character,
+                !character.CompanionMovementHeld && Alive(companion) && companion.IsAvailable);
             if (selectedKind == CharacterIntentKind.Player) frame=character.MapPlayerFrame(player.Read());
             else if (selectedKind == CharacterIntentKind.Companion)
             {

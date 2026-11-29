@@ -40,6 +40,9 @@ namespace Ossastra.Characters
   [Header("场景交互 / 正式横版 W / 左摇杆上")]
   [Tooltip("请求当前合法上下文，例如拾取、容器、篝火；不是每个对象各自响应一次。")]
   public InputAction interact=new InputAction("Interact",InputActionType.Button);
+  [Header("伙伴专属交互")]
+  [Tooltip("仅进入附近队友的专属界面。默认键随横版布局资产配置。")]
+  public InputAction partnerInteract=new InputAction("PartnerInteract",InputActionType.Button);
   [Header("共享血瓶 / Y / LB + A")]
   public InputAction heal=new InputAction("Heal",InputActionType.Button);
   [Header("切换实控角色 / Z / LB + RB")]
@@ -73,6 +76,7 @@ namespace Ossastra.Characters
    PostureInputCommand.SwitchCharacter => switchCharacter,
    PostureInputCommand.Heal => heal,
    PostureInputCommand.Interact => interact,
+   PostureInputCommand.PartnerInteract => partnerInteract,
    PostureInputCommand.QuickSlotOne => quickSlotOne,
    PostureInputCommand.QuickSlotTwo => quickSlotTwo,
    PostureInputCommand.QuickSlotThree => quickSlotThree,
@@ -84,7 +88,7 @@ namespace Ossastra.Characters
   {
    yield return move; yield return walkToggle; yield return pointer; yield return aim; yield return rightHand; yield return leftHand;
    yield return dodge; yield return jump; yield return skillOne; yield return skillTwo; yield return skillThree;
-   yield return interact; yield return heal; yield return switchCharacter; yield return inventory;
+   yield return interact; yield return partnerInteract; yield return heal; yield return switchCharacter; yield return inventory;
    yield return weaponMode; yield return menu; yield return quickSlotOne; yield return quickSlotTwo; yield return quickSlotThree; yield return quickSlotFour;
   }
   public static void Replace(ref InputAction target,InputAction source){target?.Disable();target?.Dispose();target=source.Clone();}

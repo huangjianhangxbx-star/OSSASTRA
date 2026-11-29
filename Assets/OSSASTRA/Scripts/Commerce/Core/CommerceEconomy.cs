@@ -178,25 +178,44 @@ namespace Ossastra.Commerce
         }
         private static string DefinitionKey(MerchantDefinition definition)=>definition.Id+":"+definition.RefreshSeconds.ToString("R",CultureInfo.InvariantCulture)+":"+
             string.Join(";",definition.Goods.OrderBy(g=>g.DefinitionId,StringComparer.Ordinal).Select(g=>g.DefinitionId+","+g.BuyPrice+","+g.SellPrice+","+g.TargetStock+","+g.AllowZeroPrice));
-        public string DefinitionFingerprint
+        public string DefinitionFingerprint => BuildDefinitionFingerprint(null, null);
+
+        // 接受只新增一份已知目录的旧快照时，所有原来的商品与持有资格仍须完全匹配。
+        public bool MatchesDefinitionFingerprint(string fingerprint, string addedMerchantDefinitionId,
+            IReadOnlyCollection<string> addedItemDefinitionIds = null)
+            => fingerprint == DefinitionFingerprint || (!string.IsNullOrEmpty(addedMerchantDefinitionId) &&
+                definitions.ContainsKey(addedMerchantDefinitionId) &&
+                (addedItemDefinitionIds == null || addedItemDefinitionIds.All(id => ledger.Definition(id) != null)) &&
+                fingerprint == BuildDefinitionFingerprint(addedMerchantDefinitionId, addedItemDefinitionIds));
+
+        private string BuildDefinitionFingerprint(string excludedDefinitionId, IReadOnlyCollection<string> excludedItemIds)
         {
-            get
-            {
-                var source=currencyDefinitionId+"|"+string.Join(";",ledger.RegisteredDefinitions.Select(d=>string.Join(",",d.Id,d.Width,d.Height,d.MaxStack,(int)d.Hand,d.WeightGrams,string.Join("/",d.AllowedOwners.OrderBy(x=>x,StringComparer.Ordinal)))))+"|"+
-                    string.Join(";",definitions.Values.OrderBy(d=>d.Id,StringComparer.Ordinal).Select(DefinitionKey));
-                using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(source))).Replace("-","").ToLowerInvariant();
-            }
+            var source=currencyDefinitionId+"|"+string.Join(";",ledger.RegisteredDefinitions.Where(d=>excludedItemIds?.Contains(d.Id)!=true).Select(d=>string.Join(",",d.Id,d.Width,d.Height,d.MaxStack,(int)d.Hand,d.WeightGrams,string.Join("/",d.AllowedOwners.OrderBy(x=>x,StringComparer.Ordinal)))))+"|"+
+                string.Join(";",definitions.Values.Where(d=>d.Id!=excludedDefinitionId).OrderBy(d=>d.Id,StringComparer.Ordinal).Select(DefinitionKey));
+            using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(source))).Replace("-","").ToLowerInvariant();
         }
         public CommerceEconomySnapshot Capture()=>new CommerceEconomySnapshot
         {definitionFingerprint=DefinitionFingerprint,stateRevision=stateRevision,simulationTime=SimulationTime,inventory=ledger.Capture(),merchants=Merchants,receipts=receipts.Values.OrderBy(r=>r.stateRevision).Select(r=>new TradeReceiptSnapshot{requestId=r.requestId,fingerprint=r.fingerprint,merchantId=r.merchantId,itemId=r.itemId,quantity=r.quantity,totalPrice=r.totalPrice,stateRevision=r.stateRevision}).ToArray()};
-        public InventoryResult Restore(CommerceEconomySnapshot snapshot)
+        public InventoryResult Restore(CommerceEconomySnapshot snapshot) => Restore(snapshot, null, null);
+
+        public InventoryResult Restore(CommerceEconomySnapshot snapshot, string addedMerchantDefinitionId,
+            IReadOnlyCollection<string> addedItemDefinitionIds)
         {
-            if(disposed||snapshot==null||snapshot.schema!=1||snapshot.definitionFingerprint!=DefinitionFingerprint||snapshot.stateRevision<0||snapshot.stateRevision==long.MaxValue||
+            if(disposed||snapshot==null||snapshot.schema!=1||
+                !MatchesDefinitionFingerprint(snapshot.definitionFingerprint, addedMerchantDefinitionId, addedItemDefinitionIds)||snapshot.stateRevision<0||snapshot.stateRevision==long.MaxValue||
                 double.IsNaN(snapshot.simulationTime)||double.IsInfinity(snapshot.simulationTime)||snapshot.simulationTime<0)return InventoryResult.Reject("经济快照版本、定义或时钟不匹配");
             if(!ledger.PrepareRestore(snapshot.inventory,out var inventory,out var error))return InventoryResult.Reject(error);
             try
             {
                 if(snapshot.merchants==null||snapshot.receipts==null||snapshot.worldContainers==null||snapshot.references==null||snapshot.dialogueFlags==null||snapshot.ownerKeys==null)throw new ArgumentException("经济快照字段缺失");
+                if (snapshot.definitionFingerprint != DefinitionFingerprint)
+                {
+                    if (snapshot.merchants.Any(row => row != null && row.definitionId == addedMerchantDefinitionId))
+                        throw new ArgumentException("旧商品目录的快照包含新增商店");
+                    if (addedItemDefinitionIds != null && (snapshot.inventory.items.Any(item => addedItemDefinitionIds.Contains(item.definitionId)) ||
+                        snapshot.references.Any(item => item != null && addedItemDefinitionIds.Contains(item.definitionId))))
+                        throw new ArgumentException("旧道具目录的快照包含新增道具");
+                }
                 var next=new Dictionary<string,MerchantState>(StringComparer.Ordinal);
                 foreach(var row in snapshot.merchants)
                 {

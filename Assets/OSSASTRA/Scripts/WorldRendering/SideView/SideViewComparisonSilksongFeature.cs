@@ -27,6 +27,7 @@ namespace Ossastra.WorldRendering.SideView
         {
             var camera = data.cameraData.camera;
             if (camera == null || camera.cameraType != CameraType.Game) return;
+            SideViewPortraitBlur.Enqueue(renderer, in data);
             int id = camera.GetInstanceID();
             if (!camera.TryGetComponent<SideViewRenderComparison>(out var comparison) || !comparison.UsesLayeredWorld ||
                 data.cameraData.postProcessEnabled || data.cameraData.renderType != CameraRenderType.Base)
@@ -46,6 +47,7 @@ namespace Ossastra.WorldRendering.SideView
         public override void SetupRenderPasses(ScriptableRenderer renderer, in RenderingData data)
         {
             var camera = data.cameraData.camera;
+            SideViewPortraitBlur.SetTarget(renderer, camera);
             if (camera == null || !cameras.TryGetValue(camera.GetInstanceID(), out var passes)) return;
             passes.Background.SetTargets(renderer.cameraColorTargetHandle, renderer.cameraDepthTargetHandle);
             passes.Grade.SetTarget(renderer.cameraColorTargetHandle);

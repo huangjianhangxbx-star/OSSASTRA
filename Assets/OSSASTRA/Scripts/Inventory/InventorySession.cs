@@ -41,6 +41,20 @@ namespace Ossastra.Inventory
         public string ReserveOwnerId=>coordinator?.Characters.ElementAtOrDefault(1)?.ActorId;
         public static string HandId(string actor,InventoryHand hand)=>"hand:"+actor+":"+hand;
         public ItemDefinitionSO Definition(string id)=>id!=null&&definitions.TryGetValue(id,out var d)?d:null;
+        public string[] IncludeCatalogItems(IEnumerable<ItemDefinitionSO> values)
+        {
+            if (Ledger != null) throw new InvalidOperationException("只能在库存初始化前补注册定义。");
+            if (values == null) throw new ArgumentNullException(nameof(values));
+            var additions = values.ToArray();
+            if (additions.Any(item => item == null || string.IsNullOrWhiteSpace(item.definitionId)))
+                throw new ArgumentException("商店配置有缺失的物品定义。", nameof(values));
+
+            var known = new HashSet<string>(catalog.Where(item => item != null).Select(item => item.definitionId), StringComparer.Ordinal);
+            var missing = additions.Where(item => known.Add(item.definitionId)).ToArray();
+            catalog = catalog.Concat(missing).ToArray();
+            return missing.Select(item => item.definitionId).ToArray();
+        }
+
         private sealed class Slots:ICharacterEquipmentInventory
         {
             private readonly InventorySession session;private readonly CharacterRoot root;

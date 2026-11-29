@@ -401,6 +401,23 @@ MonoBehaviour:
       m_Action: Interact
       m_Flags: 0
     m_Flags: 0
+  partnerInteract:
+    m_Name: PartnerInteract
+    m_Type: 1
+    m_ExpectedControlType: 
+    m_Id: f389ef56-3180-4163-a3f3-fa27d2d75acd
+    m_Processors: 
+    m_Interactions: 
+    m_SingletonActionBindings:
+    - m_Name: 
+      m_Id: 41f2257e-81f6-4620-840d-38f55515c237
+      m_Path: <Keyboard>/j
+      m_Interactions: 
+      m_Processors: 
+      m_Groups: 
+      m_Action: PartnerInteract
+      m_Flags: 0
+    m_Flags: 0
   heal:
     m_Name: Heal
     m_Type: 1
