@@ -1,6 +1,6 @@
 /*
  * 脚本：GameMenuRoot
- * 功能：管理七页导航、双人总览和装备详情，在详情中把菜单控件集中在画面右侧。
+ * 功能：管理七页导航、双人总览和装备详情，并把详情控件排到肖像对侧。
  * 边界：输入捕获属于 MenuInputAdapter。角色选择只读取队伍身份和展示资产。
  */
 using System;
@@ -44,6 +44,7 @@ namespace Ossastra.UI.GameMenu
 
         private const int OverviewPage = 0;
         private const int EquipmentPage = 2;
+        private const float LeftDetailShift = 1012f;
         private const string PresentationResource = "GameMenu/CharacterPresentation";
 
         private readonly GameMenuPageNavigation[] pages = new GameMenuPageNavigation[7];
@@ -65,7 +66,8 @@ namespace Ossastra.UI.GameMenu
         private Text heroChoice, partnerChoice, equippedHands;
         private Action focusHeroChoice, focusPartnerChoice;
         private bool displayedPartner, showingTarget;
-        private bool detailShell;
+        private bool detailShell, leftDetailShell;
+        private Vector2 equipmentPageOrigin;
         private string currentDetailActorId;
         private static string lastDetailActorId;
         private bool built, externalOverlay = true, gamepad;
@@ -314,7 +316,7 @@ namespace Ossastra.UI.GameMenu
             bool stagePage = HasCharacterStage && (index == OverviewPage || index == EquipmentPage);
             legacyBackdrop.gameObject.SetActive(!stagePage);
             if (surface != null) surface.color = stagePage ? Color.black : surfaceColor;
-            LayoutShell(stagePage && index == EquipmentPage);
+            LayoutShell(stagePage && index == EquipmentPage, partner);
             if (HasCharacterStage)
             {
                 characterStage.SetVisible(stagePage);
@@ -467,13 +469,17 @@ namespace Ossastra.UI.GameMenu
             footerHint.alignment = TextAnchor.MiddleRight;
         }
 
-        private void LayoutShell(bool detail)
+        private void LayoutShell(bool detail, bool partner)
         {
-            if (detailShell == detail) return;
+            bool left = detail && !partner;
+            if (detailShell == detail && leftDetailShell == left) return;
             detailShell = detail;
+            leftDetailShell = left;
 
-            // 复用原来的按钮与页签，切画面时只换坐标，保留它们的输入和焦点。
-            Place(top, detail ? 1048 : 0, 0, detail ? 836 : 1920, 118);
+            // 黑幕换图时，原按钮与页签一起移到肖像对侧，维持文字方向与焦点。
+            float shift = left ? LeftDetailShift : 0f;
+            pageRoots[EquipmentPage].anchoredPosition = equipmentPageOrigin - new Vector2(shift, 0f);
+            Place(top, detail ? 1048 - shift : 0, 0, detail ? 836 : 1920, 118);
             if (topRail != null) Place(topRail.rectTransform, detail ? 0 : 43, 56, detail ? 836 : 1834, 55);
             if (upperRule != null)
             {
@@ -493,7 +499,7 @@ namespace Ossastra.UI.GameMenu
             Place((RectTransform)previousHint.transform.parent, detail ? 2 : 124, 41, 46, 36);
             Place((RectTransform)nextHint.transform.parent, detail ? 790 : 1749, 41, 46, 36);
 
-            Place(footer, detail ? 1070 : 0, detail ? 976 : 1018, detail ? 794 : 1920, detail ? 104 : 62);
+            Place(footer, detail ? 1070 - shift : 0, detail ? 976 : 1018, detail ? 794 : 1920, detail ? 104 : 62);
             Place((RectTransform)soundHint.transform.parent, detail ? 0 : 44, detail ? 50 : 8, 146, 38);
             if (saveHint != null) Place((RectTransform)saveHint.transform.parent, detail ? 158 : 198, detail ? 50 : 8, 214, 38);
             Place((RectTransform)closeHint.transform.parent, detail ? 641 : 1715, detail ? 50 : 8, 153, 38);
@@ -505,6 +511,7 @@ namespace Ossastra.UI.GameMenu
             surface = overlay.GetComponent<Image>();
             if (surface != null) surfaceColor = surface.color;
             var equipment = pageRoots[EquipmentPage];
+            equipmentPageOrigin = equipment.anchoredPosition;
             heroChoice = ClickableLabel(equipment, "Protagonist choice", 1100, 117, 194, 49, "主角",
                 () => RequestCharacter(false), theme.Accent);
             partnerChoice = ClickableLabel(equipment, "Partner choice", 1306, 117, 194, 49, "芙蕾茜娅",

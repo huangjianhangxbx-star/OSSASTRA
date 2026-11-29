@@ -40,7 +40,8 @@ namespace Ossastra.Development.Editor
             var wall = Load("OverviewWall");
             var protagonist = Load("Protagonist");
             var partner = Load("Freycia");
-            var exactPartnerDetail = LoadPreferredDetail();
+            var exactProtagonistDetail = LoadPreferredDetail("ProtagonistDetail");
+            var exactPartnerDetail = LoadPreferredDetail("FreyciaDetail");
             var far = Load("WallFar");
             var midFar = Load("WallMidFar");
             var midNear = Load("WallMidNear");
@@ -56,11 +57,13 @@ namespace Ossastra.Development.Editor
             bool changed = Fill(ref profile.overviewWall, wall);
             changed |= Fill(ref profile.hero.overviewPortrait, protagonist);
             changed |= Fill(ref profile.hero.detailPortrait, protagonist);
+            changed |= Fill(ref profile.hero.preferredDetail, exactProtagonistDetail);
             changed |= Fill(ref profile.partner.overviewPortrait, partner);
             changed |= Fill(ref profile.partner.detailPortrait, partner);
             bool addedPreferredDetail = Fill(ref profile.partner.preferredDetail, exactPartnerDetail);
             changed |= addedPreferredDetail;
-            if (addedPreferredDetail && !created && profile.hero.detailPortrait == protagonist)
+            if (addedPreferredDetail && !created && profile.hero.preferredDetail == null &&
+                profile.hero.detailPortrait == protagonist)
                 changed |= MigrateProtagonistFraming(profile.hero);
             changed |= Fill(ref profile.wallFar, far);
             changed |= Fill(ref profile.wallMidFar, midFar);
@@ -89,9 +92,9 @@ namespace Ossastra.Development.Editor
             return true;
         }
 
-        private static Texture2D LoadPreferredDetail()
+        private static Texture2D LoadPreferredDetail(string name)
         {
-            string path = Art + "FreyciaDetail.png";
+            string path = Art + name + ".png";
             if (AssetImporter.GetAtPath(path) is not TextureImporter importer) return null;
             if (importer.maxTextureSize < 2048 || importer.npotScale != TextureImporterNPOTScale.None ||
                 importer.textureCompression != TextureImporterCompression.Uncompressed || !importer.sRGBTexture ||
