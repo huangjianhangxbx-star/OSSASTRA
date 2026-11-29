@@ -1,6 +1,6 @@
 /*
  * 脚本：GameMenuRoot
- * 功能：管理七页导航、双人总览和装备详情，并把详情控件排到肖像对侧。
+ * 功能：固定全局导航与角色栏，支持总览肖像直达装备，并用裂隙黑幕衔接详情。
  * 边界：输入捕获属于 MenuInputAdapter。角色选择只读取队伍身份和展示资产。
  */
 using System;
@@ -46,6 +46,7 @@ namespace Ossastra.UI.GameMenu
         private const int EquipmentPage = 2;
         private const float LeftDetailShift = 1012f;
         private const string PresentationResource = "GameMenu/CharacterPresentation";
+        private static readonly int CurtainShapeId = Shader.PropertyToID("_StageShape");
 
         private readonly GameMenuPageNavigation[] pages = new GameMenuPageNavigation[7];
         private readonly Text[] tabLabels = new Text[7];
@@ -53,8 +54,7 @@ namespace Ossastra.UI.GameMenu
         private readonly Image[] tabLights = new Image[7];
         private Text previousHint, nextHint, footerHint, closeHint;
         private Text soundHint, saveHint;
-        private RectTransform top, footer;
-        private Image topRail, upperRule, lowerRule;
+        private RectTransform footer, characterChoices;
         private Func<bool> saveAndReturn;
         private GameObject previousFocus;
         private CharacterControlCoordinator party;
@@ -62,6 +62,7 @@ namespace Ossastra.UI.GameMenu
         private MenuCharacterStage characterStage;
         private RectTransform legacyBackdrop;
         private Image transitionCurtain, surface;
+        private Material curtainMaterial;
         private Color surfaceColor;
         private Text heroChoice, partnerChoice, equippedHands;
         private Action focusHeroChoice, focusPartnerChoice;
@@ -109,6 +110,7 @@ namespace Ossastra.UI.GameMenu
             if (presentationProfile != null)
             {
                 characterStage = new MenuCharacterStage(composition, presentationProfile);
+                characterStage.OverviewCharacterClicked += OpenOverviewCharacter;
                 characterStage.Root.SetAsLastSibling();
                 characterStage.Root.SetSiblingIndex(legacyBackdrop.GetSiblingIndex() + 1);
             }
@@ -168,6 +170,7 @@ namespace Ossastra.UI.GameMenu
             externalOverlay = visible;
             if (overlay == null) return;
             overlay.gameObject.SetActive(IsOpen && visible);
+            RefreshOverviewInteraction();
             if (!IsOpen || !visible || !built) return;
             if (!detailTransition.IsActive) pages[CurrentPage]?.RefreshFocus();
         }
@@ -234,6 +237,20 @@ namespace Ossastra.UI.GameMenu
             return RequestCharacter(!displayedPartner);
         }
 
+        private void OpenOverviewCharacter(bool partner)
+        {
+            // 明确点选覆盖默认角色与浏览记忆，只改变菜单，不切换游戏主控。
+            if (!CanNavigate || !HasCharacterStage || CurrentPage != OverviewPage ||
+                (partner && !HasPartner())) return;
+            StartDetailTransition(partner, zoom: true);
+        }
+
+        private void RefreshOverviewInteraction()
+        {
+            characterStage?.SetOverviewInteraction(CanNavigate &&
+                CurrentPage == OverviewPage && !showingTarget);
+        }
+
         private bool RequestCharacter(bool partner)
         {
             if (!CanNavigate || !HasCharacterStage || CurrentPage != EquipmentPage ||
@@ -261,6 +278,7 @@ namespace Ossastra.UI.GameMenu
         {
             showingTarget = false;
             detailTransition.Begin(partner, zoom, focusSeconds, darkenSeconds, blackSeconds, revealSeconds);
+            RefreshOverviewInteraction();
         }
 
         private void AbortDetailTransition()
@@ -280,7 +298,11 @@ namespace Ossastra.UI.GameMenu
                 return;
             }
             detailTransition.Tick(delta);
-            SetCurtain(detailTransition.Blackout);
+            // 遮黑仍使用原有渐暗；显现时让不规则开口从中央向两侧扩大。
+            if (detailTransition.IsRevealing && curtainMaterial != null)
+                SetCurtain(1f, detailTransition.RevealProgress);
+            else
+                SetCurtain(detailTransition.Blackout);
             if (CurrentPage == OverviewPage && !showingTarget)
                 characterStage.SetZoom(detailTransition.Partner, detailTransition.Zoom);
 
@@ -300,10 +322,13 @@ namespace Ossastra.UI.GameMenu
             else focusHeroChoice?.Invoke();
         }
 
-        private void SetCurtain(float alpha)
+        private void SetCurtain(float alpha, float reveal = 0f)
         {
             if (transitionCurtain == null) return;
+            if (curtainMaterial != null)
+                curtainMaterial.SetVector(CurtainShapeId, new Vector4(reveal, .004f, .028f, 0f));
             transitionCurtain.color = new Color(0f, 0f, 0f, alpha);
+            transitionCurtain.enabled = alpha > 0f;
             transitionCurtain.raycastTarget = detailTransition.IsActive && alpha > 0f;
         }
 
@@ -317,6 +342,8 @@ namespace Ossastra.UI.GameMenu
             legacyBackdrop.gameObject.SetActive(!stagePage);
             if (surface != null) surface.color = stagePage ? Color.black : surfaceColor;
             LayoutShell(stagePage && index == EquipmentPage, partner);
+            if (characterChoices != null)
+                characterChoices.gameObject.SetActive(stagePage && index == EquipmentPage);
             if (HasCharacterStage)
             {
                 characterStage.SetVisible(stagePage);
@@ -328,7 +355,10 @@ namespace Ossastra.UI.GameMenu
             {
                 heroChoice.color = partner ? theme.Text : theme.Accent;
                 partnerChoice.color = partner ? theme.Accent : theme.Text;
-                partnerChoice.transform.parent.gameObject.SetActive(HasPartner());
+                bool hasPartner = HasPartner();
+                partnerChoice.transform.parent.gameObject.SetActive(hasPartner);
+                if (characterChoices != null)
+                    characterChoices.sizeDelta = new Vector2(hasPartner ? 400f : 194f, 49f);
                 if (index == EquipmentPage)
                 {
                     GameMenuPages.SetPresentationCharacter(pageRoots[EquipmentPage], partner);
@@ -350,6 +380,7 @@ namespace Ossastra.UI.GameMenu
             }
             UpdateHints(index);
             if (restoreFocus) pages[index]?.RefreshFocus();
+            RefreshOverviewInteraction();
         }
 
         private void UpdateHints(int index)
@@ -388,6 +419,14 @@ namespace Ossastra.UI.GameMenu
 
         private void OnDisable() => Close();
 
+        private void OnDestroy()
+        {
+            if (curtainMaterial == null) return;
+            if (Application.isPlaying) Destroy(curtainMaterial);
+            else DestroyImmediate(curtainMaterial);
+            curtainMaterial = null;
+        }
+
         private bool EnsureBuilt()
         {
             if (built) return true;
@@ -423,17 +462,16 @@ namespace Ossastra.UI.GameMenu
             if (fog != null) Draw(bg, "Mist", 0, 422, 1920, 658, fog, new Color(.29f,.47f,.52f,.28f));
             if (vignette != null) Draw(bg, "Vignette", 0, 0, 1920, 1080, vignette, new Color(0f,0f,0f,.36f));
 
-            top = NewRect("Top tabs", composition, 0, 0, 1920, 118);
+            var top = NewRect("Top tabs", composition, 0, 0, 1920, 118);
             Sprite line = theme.Get("tabs.line");
             if (line == null)
             {
-                upperRule = Draw(top, "Upper rule", 54, 89, 1812, 1, null, theme.Muted);
-                lowerRule = Draw(top, "Lower rule", 54, 105, 1812, 1, null, theme.Muted);
+                Draw(top, "Upper rule", 54, 89, 1812, 1, null, theme.Muted);
+                Draw(top, "Lower rule", 54, 105, 1812, 1, null, theme.Muted);
             }
             else
             {
-                topRail = Draw(top, "Top rail", 43, 56, 1834, 55, line, new Color(1,1,1,.8f));
-                topRail.type = Image.Type.Sliced;
+                Draw(top, "Top rail", 43, 56, 1834, 55, line, new Color(1,1,1,.8f)).type = Image.Type.Sliced;
             }
 
             for (int i = 0; i < Titles.Length; i++)
@@ -476,28 +514,10 @@ namespace Ossastra.UI.GameMenu
             detailShell = detail;
             leftDetailShell = left;
 
-            // 黑幕换图时，原按钮与页签一起移到肖像对侧，维持文字方向与焦点。
+            // 详情只移动装备内容；全局导航沿用 BuildShell 的总览布局。
+            // 角色切换栏独立挂在 composition 上，不继承装备内容的位移。
             float shift = left ? LeftDetailShift : 0f;
             pageRoots[EquipmentPage].anchoredPosition = equipmentPageOrigin - new Vector2(shift, 0f);
-            Place(top, detail ? 1048 - shift : 0, 0, detail ? 836 : 1920, 118);
-            if (topRail != null) Place(topRail.rectTransform, detail ? 0 : 43, 56, detail ? 836 : 1834, 55);
-            if (upperRule != null)
-            {
-                Place(upperRule.rectTransform, detail ? 0 : 54, 89, detail ? 836 : 1812, 1);
-                Place(lowerRule.rectTransform, detail ? 0 : 54, 105, detail ? 836 : 1812, 1);
-            }
-            for (int i = 0; i < tabLabels.Length; i++)
-            {
-                var tab = (RectTransform)tabLabels[i].transform.parent;
-                float width = detail ? 86 : 160;
-                Place(tab, detail ? 54 + i * 106 : 216 + i * 221, 22, width, 91);
-                Place(tabLabels[i].rectTransform, 0, 9, width, 55);
-                tabLabels[i].fontSize = detail ? 25 : 30;
-                Place(tabLights[i].rectTransform, detail ? 2 : 20, -2, detail ? 82 : 120, 86);
-                Place(nodes[i].rectTransform, (width - 18) * .5f, 69, 18, 18);
-            }
-            Place((RectTransform)previousHint.transform.parent, detail ? 2 : 124, 41, 46, 36);
-            Place((RectTransform)nextHint.transform.parent, detail ? 790 : 1749, 41, 46, 36);
 
             Place(footer, detail ? 1070 - shift : 0, detail ? 976 : 1018, detail ? 794 : 1920, detail ? 104 : 62);
             Place((RectTransform)soundHint.transform.parent, detail ? 0 : 44, detail ? 50 : 8, 146, 38);
@@ -512,9 +532,15 @@ namespace Ossastra.UI.GameMenu
             if (surface != null) surfaceColor = surface.color;
             var equipment = pageRoots[EquipmentPage];
             equipmentPageOrigin = equipment.anchoredPosition;
-            heroChoice = ClickableLabel(equipment, "Protagonist choice", 1100, 117, 194, 49, "主角",
+            // 全局顶部导航下方的一整组角色按钮，始终相对菜单画面水平居中。
+            // y=128 是首轮间距：总览导航高 118，下面留 10 个设计像素。
+            characterChoices = NewRect("Character choices", composition, 0, 0, 400, 49);
+            characterChoices.anchorMin = characterChoices.anchorMax = characterChoices.pivot = new Vector2(.5f, 1f);
+            characterChoices.anchoredPosition = new Vector2(0f, -128f);
+            characterChoices.gameObject.SetActive(false);
+            heroChoice = ClickableLabel(characterChoices, "Protagonist choice", 0, 0, 194, 49, "主角",
                 () => RequestCharacter(false), theme.Accent);
-            partnerChoice = ClickableLabel(equipment, "Partner choice", 1306, 117, 194, 49, "芙蕾茜娅",
+            partnerChoice = ClickableLabel(characterChoices, "Partner choice", 206, 0, 194, 49, "芙蕾茜娅",
                 () => RequestCharacter(true), theme.Text);
             equippedHands = Label(equipment, "Equipped hands", 1100, 343, 745, 45, "", 22, theme.Text);
             equippedHands.alignment = TextAnchor.MiddleLeft;
@@ -523,12 +549,24 @@ namespace Ossastra.UI.GameMenu
 
             transitionCurtain = Draw(overlay.transform as RectTransform, "Character detail blackout",
                 0, 0, 1920, 1080, null, Color.clear);
+            var curtainShader = Resources.Load<Shader>("MenuCharacterStageArt");
+            if (curtainShader != null && curtainShader.isSupported)
+            {
+                curtainMaterial = new Material(curtainShader)
+                {
+                    name = "Menu detail shaped curtain",
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                curtainMaterial.SetFloat("_StageMode", 4f);
+                transitionCurtain.material = curtainMaterial;
+            }
             var rect = transitionCurtain.rectTransform;
             rect.anchorMin = Vector2.zero;
             rect.anchorMax = Vector2.one;
             rect.offsetMin = Vector2.zero;
             rect.offsetMax = Vector2.zero;
             rect.SetAsLastSibling();
+            SetCurtain(0f);
         }
 
         private Action RegisterChoice(Text label, bool partner)

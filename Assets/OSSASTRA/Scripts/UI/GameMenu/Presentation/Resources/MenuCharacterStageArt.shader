@@ -73,10 +73,31 @@ Shader "Hidden/Ossastra/UI/Menu Character Stage Art"
                     float coverage = saturate(1.0 - dot(p, p));
                     color.a *= coverage * coverage;
                 }
-                else
+                else if (_StageMode < 3.5)
                 {
                     // 静态半身稿已裁到画布底部，轻微收掉硬边。
                     color.a *= smoothstep(0.0, 0.045, input.uv.y);
+                }
+                else
+                {
+                    // 固定的折线轮廓随开口展开，不逐帧随机，避免边缘抖动。
+                    // x 为显现进度，y 为边缘软化，z 为破石切口幅度。
+                    float progress = saturate(_StageShape.x);
+                    float feather = max(_StageShape.y, 0.0001);
+                    float amount = max(_StageShape.z, 0.0);
+                    float sideSeed = input.uv.x < 0.5 ? 11.0 : 47.0;
+                    float row = input.uv.y * 18.0;
+                    float rowIndex = floor(row);
+                    float first = frac(sin((rowIndex + sideSeed) * 12.9898) * 43758.5453);
+                    float next = frac(sin((rowIndex + 1.0 + sideSeed) * 12.9898) * 43758.5453);
+                    float notch = lerp(first, next, frac(row));
+                    float fineRow = floor(input.uv.y * 43.0);
+                    float fine = frac(sin((fineRow + sideSeed * 2.0) * 7.123) * 15731.743);
+                    notch = notch * 0.8 + fine * 0.2;
+                    float opening = progress * (0.5 + 2.0 * amount + 2.0 * feather)
+                        - amount * notch - feather;
+                    color.a *= smoothstep(opening - feather, opening + feather,
+                        abs(input.uv.x - 0.5));
                 }
                 #ifdef UNITY_UI_CLIP_RECT
                     color.a *= UnityGet2DClipping(input.panelPosition, _ClipRect);

@@ -13,6 +13,8 @@ namespace Ossastra.UI.GameMenu
 
         internal bool IsActive => phase != Phase.Idle;
         internal bool Partner { get; private set; }
+        internal bool IsRevealing => phase == Phase.FadeIn;
+        internal float RevealProgress => IsRevealing ? Ease(elapsed / fadeInSeconds) : 0f;
         internal bool PresentsDetail => phase == Phase.Black || phase == Phase.FadeIn;
         internal float Zoom => phase == Phase.Zoom ? Ease(elapsed / zoomSeconds) : hadZoom && IsActive ? 1f : 0f;
         internal float Blackout => phase switch

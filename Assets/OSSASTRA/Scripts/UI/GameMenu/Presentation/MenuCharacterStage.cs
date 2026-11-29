@@ -1,7 +1,7 @@
 /*
  * 脚本：MenuCharacterStage
  * 功能：在现有 Canvas 内摆放独立肖像、总览石墙和详情景深图层。
- * 边界：只呈现调用者选定的视图，菜单输入、黑幕时序和角色身份由调用者处理。
+ * 边界：肖像仅报告指针选择；菜单切页、黑幕时序和全局角色身份由调用者处理。
  */
 using System;
 using System.Collections.Generic;
@@ -21,15 +21,17 @@ namespace Ossastra.UI.GameMenu
         private readonly RectTransform overview;
         private readonly RectTransform detail;
         private readonly RawImage overviewWall, overviewHero, overviewPartner, overviewMatte;
+        private readonly MenuPortraitPointer heroPointer, partnerPointer;
         private readonly RawImage detailMatte, light, farWall, midFarWall, midNearWall, nearWall;
         private readonly RawImage farFlowers, midFlowers, farFog, midFog, nearFog, detailPortrait, rim, staticDetail;
         private readonly Material wallMask, lightField;
         private readonly Material farFogField, midFogField, nearFogField, portraitEdge;
         private bool overviewShowing = true, hasPartner, partnerDetail;
         private float ambientTime, lastTick = float.NaN, zoomWeight;
-        private bool zoomPartner;
+        private bool zoomPartner, overviewInteractionRequested;
 
         internal RectTransform Root { get; }
+        internal event Action<bool> OverviewCharacterClicked;
 
         internal MenuCharacterStage(RectTransform parent, MenuCharacterPresentationProfile profile)
         {
@@ -51,6 +53,13 @@ namespace Ossastra.UI.GameMenu
             overviewWall = Art(overview, "Closed stone wall", wallMask);
             overviewHero = Art(overview, "Protagonist", portraitEdge);
             overviewPartner = Art(overview, "Freycia", portraitEdge);
+            // 命中沿用肖像本身的 UI 图像，不新增覆盖整幅舞台的透明按钮。
+            heroPointer = overviewHero.gameObject.AddComponent<MenuPortraitPointer>();
+            heroPointer.Configure(Root, false, profile?.hero?.overviewHitPolygon,
+                OnOverviewPortraitClicked, RefreshOverviewHover);
+            partnerPointer = overviewPartner.gameObject.AddComponent<MenuPortraitPointer>();
+            partnerPointer.Configure(Root, true, profile?.partner?.overviewHitPolygon,
+                OnOverviewPortraitClicked, RefreshOverviewHover);
 
             detail = NewLayer(Root, "Character detail");
             detailMatte = Art(detail, "Black", solid: true);
@@ -89,6 +98,7 @@ namespace Ossastra.UI.GameMenu
             overviewShowing = false;
             overview.gameObject.SetActive(false);
             detail.gameObject.SetActive(true);
+            RefreshOverviewInteraction();
             RefreshDetail();
         }
 
@@ -97,6 +107,14 @@ namespace Ossastra.UI.GameMenu
             zoomPartner = partner;
             zoomWeight = Mathf.Clamp01(weight);
             RefreshZoom();
+            RefreshOverviewInteraction();
+        }
+
+        // Root 根据当前页、外部面板和转场状态决定是否接受总览点击。
+        internal void SetOverviewInteraction(bool enabled)
+        {
+            overviewInteractionRequested = enabled;
+            RefreshOverviewInteraction();
         }
 
         internal void Tick(float unscaledTime)
@@ -111,13 +129,19 @@ namespace Ossastra.UI.GameMenu
 
         internal void SetVisible(bool visible)
         {
-            if (Root == null || Root.gameObject.activeSelf == visible) return;
-            lastTick = float.NaN;
-            Root.gameObject.SetActive(visible);
+            if (Root == null) return;
+            if (Root.gameObject.activeSelf != visible)
+            {
+                lastTick = float.NaN;
+                Root.gameObject.SetActive(visible);
+            }
+            RefreshOverviewInteraction();
         }
 
         public void Dispose()
         {
+            SetOverviewInteraction(false);
+            OverviewCharacterClicked = null;
             if (Root != null)
             {
                 Root.gameObject.SetActive(false);
@@ -147,9 +171,46 @@ namespace Ossastra.UI.GameMenu
                 overviewWall.uvRect = new Rect((1f - width) * .5f, 0f, width, 1f);
             }
 
-            PlacePortrait(overviewHero, profile.hero, true);
-            PlacePortrait(overviewPartner, hasPartner ? profile.partner : null, true);
+            PlacePortrait(overviewHero, profile.hero, true, OverviewTint(profile.hero, heroPointer.IsHovered));
+            PlacePortrait(overviewPartner, hasPartner ? profile.partner : null, true,
+                OverviewTint(profile.partner, partnerPointer.IsHovered));
+            RefreshOverviewInteraction();
             RefreshZoom();
+        }
+
+        private void RefreshOverviewInteraction()
+        {
+            bool enabled = overviewInteractionRequested && overviewShowing && zoomWeight <= 0f &&
+                Root != null && Root.gameObject.activeInHierarchy;
+            bool heroVisible = overviewHero.enabled && overviewHero.texture != null;
+            bool partnerVisible = hasPartner && overviewPartner.enabled && overviewPartner.texture != null;
+            // 双人总览分别占据左右舞台；贴图透明区域重叠时也不会互抢点击。
+            bool splitAtCenter = heroVisible && partnerVisible;
+            heroPointer.SetInteraction(enabled && heroVisible, splitAtCenter);
+            partnerPointer.SetInteraction(enabled && partnerVisible, splitAtCenter);
+        }
+
+        private void OnOverviewPortraitClicked(bool partner)
+        {
+            if (!overviewInteractionRequested || !overviewShowing || zoomWeight > 0f ||
+                Root == null || !Root.gameObject.activeInHierarchy || (partner && !hasPartner)) return;
+            // 只把显式目标交给 Root，不能改动当前操控角色或真实装备。
+            OverviewCharacterClicked?.Invoke(partner);
+        }
+
+        private void RefreshOverviewHover()
+        {
+            Colorize(overviewHero, OverviewTint(profile?.hero, heroPointer != null && heroPointer.IsHovered));
+            Colorize(overviewPartner, OverviewTint(profile?.partner, partnerPointer != null && partnerPointer.IsHovered));
+        }
+
+        private static Color OverviewTint(MenuCharacterPresentationProfile.CharacterLook look, bool hovered)
+        {
+            if (!hovered || look == null) return Color.white;
+            // 只叠加轻微角色色调，不改变取景、位移、缩放或命中轮廓。
+            Color tint = Color.Lerp(Color.white, look.lightColor, .16f);
+            tint.a = 1f;
+            return tint;
         }
 
         private void RefreshZoom()
@@ -158,7 +219,8 @@ namespace Ossastra.UI.GameMenu
             var target = zoomPartner ? profile?.partner : profile?.hero;
             Vector2 focus = target?.zoomFocus ?? new Vector2(.5f, .5f);
             float scale = Mathf.Lerp(1f, profile != null ? Mathf.Max(1f, profile.overviewZoom) : 1f, zoomWeight);
-            Vector2 position = Vector2.Scale(new Vector2(.5f, .5f) - focus, Root.rect.size) * (scale * zoomWeight);
+            // 只抵消围绕中心缩放造成的焦点漂移，保持 focus 原来的屏幕位置。
+            Vector2 position = Vector2.Scale(new Vector2(.5f, .5f) - focus, Root.rect.size) * (scale - 1f);
             SetPosition(overview, position);
             Vector3 zoom = new(scale, scale, 1f);
             if (overview.localScale != zoom) overview.localScale = zoom;
@@ -207,17 +269,17 @@ namespace Ossastra.UI.GameMenu
             MoveLayer(midFog, time, amplitude * 1.35f, .17f, .9f);
             MoveLayer(nearFog, time, amplitude * 1.63f, .21f, 1.2f);
 
-            PlacePortrait(detailPortrait, fullStill ? null : look, false);
+            PlacePortrait(detailPortrait, fullStill ? null : look, false, Color.white);
             var rimTexture = fullStill || !profile.lightingEnabled ? null : look.rimMask;
             SetArt(rim, rimTexture, WithAlpha(look.lightColor, profile.rimStrength * cycle));
             if (rimTexture != null && detailPortrait.enabled)
                 FitPortrait(rim.rectTransform, detailPortrait.texture, look.detailAnchor, look.detailHeight);
         }
 
-        private void PlacePortrait(RawImage image, MenuCharacterPresentationProfile.CharacterLook look, bool isOverview)
+        private void PlacePortrait(RawImage image, MenuCharacterPresentationProfile.CharacterLook look, bool isOverview, Color tint)
         {
             var texture = isOverview ? look?.overviewPortrait : look?.detailPortrait ?? look?.overviewPortrait;
-            SetArt(image, texture, Color.white);
+            SetArt(image, texture, tint);
             if (texture != null)
                 FitPortrait(image.rectTransform, texture, isOverview ? look.overviewAnchor : look.detailAnchor,
                     isOverview ? look.overviewHeight : look.detailHeight);

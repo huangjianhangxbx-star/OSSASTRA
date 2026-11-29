@@ -26,7 +26,10 @@ namespace Ossastra.UI.GameMenu
             public Texture2D rimMask;
             public Vector2 overviewAnchor;
             public Vector2 detailAnchor;
+            [Tooltip("总览归一化坐标中的拉近焦点；拉近时保持该点原来的屏幕位置。")]
             public Vector2 zoomFocus;
+            [Tooltip("总览肖像命中轮廓：相对肖像矩形归一化，左下为 (0,0)，按边界顺序填写至少三点；留空采用保守粗轮廓，不读取贴图像素。")]
+            public Vector2[] overviewHitPolygon = Array.Empty<Vector2>();
             [Range(0.1f, 1.5f)] public float overviewHeight = .76f;
             [Range(0.1f, 1.5f)] public float detailHeight = .80f;
             public Color lightColor;
