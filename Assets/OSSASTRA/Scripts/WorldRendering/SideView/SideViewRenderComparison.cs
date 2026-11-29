@@ -12,6 +12,7 @@ using Ossastra.EnvironmentSimulation;
 using Ossastra.EnvironmentSimulation.Rendering;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
 using SideViewActor = Ossastra.Characters.CharacterRoot;
 using SideViewMovement = Ossastra.Characters.CharacterMovement;
@@ -73,6 +74,8 @@ namespace Ossastra.WorldRendering.SideView
         private readonly Dictionary<SideViewActor, TintState> heroTints = new(2);
         private IReadOnlyList<SideViewComparisonCardCatalog.Entry> boundEntries;
         private Camera ownedCamera;
+        private SideViewAtmosphereController sceneAtmosphere;
+        private Material frameGrade;
         private SideViewCharacterRendering characters;
         private Recipe requested = Recipe.Legacy;
         private Recipe aceReturnRecipe = Recipe.Legacy;
@@ -96,7 +99,8 @@ namespace Ossastra.WorldRendering.SideView
         internal bool UsesAceCharacterMaterial => IsOSLightCandidate || Active == Recipe.Ace && ActiveAceMaterial != AceCharacterMaterial.Original;
         internal bool UsesAceFusionMaterial => IsOSLightCandidate || Active == Recipe.Ace && ActiveAceMaterial == AceCharacterMaterial.Fusion;
         internal Material SilksongLayers => silksongLayers;
-        internal Material SilksongGrade => silksongGrade;
+        internal Material SilksongGrade => frameGrade != null ? frameGrade : silksongGrade;
+        public SideViewAtmosphereController SceneAtmosphere => sceneAtmosphere;
         internal Texture2D HeroLight => heroLight;
         internal Texture2D Vignette => vignette;
         internal Color HeroLightGamma => heroLightGamma;
@@ -124,6 +128,7 @@ namespace Ossastra.WorldRendering.SideView
         private void OnEnable()
         {
             ownedCamera = GetComponent<Camera>();
+            sceneAtmosphere = GetComponent<SideViewAtmosphereController>();
             characters = GetComponent<SideViewCharacterRendering>();
             RenderPipelineManager.beginCameraRendering += BeginCamera;
             RenderPipelineManager.endCameraRendering += EndCamera;
@@ -186,7 +191,16 @@ namespace Ossastra.WorldRendering.SideView
 
         private void BeginCamera(ScriptableRenderContext context, Camera camera)
         {
-            if (camera != ownedCamera || Active == null) return;
+            if (camera != ownedCamera) return;
+            if (sceneAtmosphere != null)
+            {
+                bool atmosphereSupported = UsesLayeredWorld && camera.cameraType == CameraType.Game &&
+                    camera.TryGetComponent<UniversalAdditionalCameraData>(out var cameraData) &&
+                    cameraData.renderType == CameraRenderType.Base && !cameraData.renderPostProcessing;
+                // 先求值一次，角色浅色保护与后续世界 Pass 共享同帧成片材质。
+                frameGrade = sceneAtmosphere.PrepareFrame(silksongGrade, atmosphereSupported);
+            }
+            if (Active == null) return;
             if (Active == Recipe.Legacy)
             {
                 if (!TryPublishLegacy(out var reason))
@@ -208,13 +222,14 @@ namespace Ossastra.WorldRendering.SideView
             cmd.SetGlobalFloat(CandidateId, IsOSLightCandidate ? 1 : 0);
             if (IsOSLightCandidate)
             {
-                bool grade = SideViewOSLightControls.GradeEnabled && silksongGrade.GetFloat("_SvGradeEnabled") > .5f;
-                var lut = silksongGrade.GetTexture("_SvRgbLut");
+                var gradeMaterial = SilksongGrade;
+                bool grade = SideViewOSLightControls.GradeEnabled && gradeMaterial.GetFloat("_SvGradeEnabled") > .5f;
+                var lut = gradeMaterial.GetTexture("_SvRgbLut");
                 cmd.SetGlobalTexture("_SvCandidateGradeLut", lut ? lut : Texture2D.whiteTexture);
                 cmd.SetGlobalVector("_SvCandidateGradeParams", new Vector4(grade && lut ? 1 : 0,
-                    silksongGrade.GetFloat("_SvBloomThreshold"),
-                    SideViewOSLightControls.BloomEnabled && silksongGrade.GetFloat("_SvBloomEnabled") > .5f
-                        ? silksongGrade.GetFloat("_SvBloomIntensity") : 0, silksongGrade.GetFloat("_SvWorldSaturation")));
+                    gradeMaterial.GetFloat("_SvBloomThreshold"),
+                    SideViewOSLightControls.BloomEnabled && gradeMaterial.GetFloat("_SvBloomEnabled") > .5f
+                        ? gradeMaterial.GetFloat("_SvBloomIntensity") : 0, gradeMaterial.GetFloat("_SvWorldSaturation")));
             }
             cmd.SetGlobalFloat(SplitId, 0);
             cmd.SetGlobalFloat(LegacyCoverageId, Active == Recipe.Legacy ? 1 : 0);
@@ -558,6 +573,8 @@ namespace Ossastra.WorldRendering.SideView
         {
             RenderPipelineManager.beginCameraRendering -= BeginCamera;
             RenderPipelineManager.endCameraRendering -= EndCamera;
+            sceneAtmosphere?.ReleaseFrame();
+            frameGrade = null;
             ReleaseMode();
             ReleaseCards();
             if (ownedCamera != null) Released?.Invoke(ownedCamera.GetInstanceID());

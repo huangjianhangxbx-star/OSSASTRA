@@ -25,6 +25,7 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongLayers"
         float4 _SvVignetteTintGamma;
         float4 _SvDarknessCutoutScaleBias;
         float _SvDarknessCutoutEnabled;
+        float4 _SvAtmosphereFarColorDensity;
 
         float2 ViewportSampleUv(float2 sourceUv)
         {
@@ -121,6 +122,24 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongLayers"
             float3 background = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, input.texcoord).rgb;
             return float4(background, 1.0);
         }
+        float4 FarFogBackdropCopy(Varyings input) : SV_Target
+        {
+            UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+            float3 color = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, input.texcoord).rgb;
+            #if defined(UNITY_COLORSPACE_GAMMA)
+                color = SRGBToLinear(color);
+            #endif
+            // 远景增量只混合空气颜色，沿用原回填的深度和覆盖。
+            float peak = max(color.r, max(color.g, color.b));
+            float tone = smoothstep(0.0, 0.025, peak) *
+                (1.0 - smoothstep(0.72, 1.0, dot(color, float3(0.2126, 0.7152, 0.0722))));
+            color = lerp(color, _SvAtmosphereFarColorDensity.rgb, saturate(_SvAtmosphereFarColorDensity.w) * tone);
+            #if defined(UNITY_COLORSPACE_GAMMA)
+                color = LinearToSRGB(color);
+            #endif
+            return float4(color, 1.0);
+        }
+
         Varyings FarBackdropVertex(Attributes input)
         {
             Varyings output = Vert(input);
@@ -167,6 +186,16 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongLayers"
             #pragma target 3.5
             #pragma vertex FarBackdropVertex
             #pragma fragment FarBackdropCopy
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "FarFogBackdropCopy"
+            ZTest LEqual
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex FarBackdropVertex
+            #pragma fragment FarFogBackdropCopy
             ENDHLSL
         }
     }

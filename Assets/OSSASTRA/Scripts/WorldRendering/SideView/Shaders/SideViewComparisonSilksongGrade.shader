@@ -16,6 +16,9 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         _SvNoiseStrength ("相机颗粒强度", Float) = 0
         _SvNoiseTimeSnap ("相机颗粒时间步长", Float) = 0.016666667
         _SvNoiseColor ("相机颗粒通道权重", Vector) = (0.8, 0.9, 1.1, 1)
+        [HideInInspector] _SvAtmosFog ("场景薄雾（线性 RGB，密度）", Vector) = (0, 0, 0, 0)
+        [HideInInspector] _SvAtmosSoft ("柔化（混合量，最终像素半径）", Vector) = (0, 0, 0, 0)
+        [HideInInspector] _SvAtmosFar ("远景附加雾", Float) = 0
     }
 
     SubShader
@@ -29,8 +32,10 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
+        #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
 
         TEXTURE2D_X(_SvBloomTexture);
+        TEXTURE2D_X(_SvDarknessOverlaysTexture);
         TEXTURE2D(_SvRgbLut);
         TEXTURE2D(_SvNoiseTexture);
 
@@ -40,9 +45,14 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         float4 _SvBloomScaleBias;
         float _SvBloomIteration;
 
+        float _SvAtmosphereVisibility;
+        float4 _SvAtmosphereOutputPixelSize;
         float _SvSkipCandidateCurves;
         CBUFFER_START(UnityPerMaterial)
             float4 _SvNoiseColor;
+            float4 _SvAtmosFog;
+            float4 _SvAtmosSoft;
+            float _SvAtmosFar;
             float _SvBloomEnabled;
             float _SvBloomThreshold;
             float _SvBloomIntensity;
@@ -101,6 +111,79 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
 
             float3 bright = max(sum * 0.125 - _SvBloomThreshold, 0.0) * _SvBloomIntensity;
             return float4(bright, 1.0);
+        }
+
+        float3 AtmosphereToLinear(float3 source)
+        {
+            #if defined(UNITY_COLORSPACE_GAMMA)
+                return SRGBToLinear(source);
+            #else
+                return source;
+            #endif
+        }
+
+        float3 AtmosphereFromLinear(float3 linearRgb)
+        {
+            #if defined(UNITY_COLORSPACE_GAMMA)
+                return LinearToSRGB(linearRgb);
+            #else
+                return linearRgb;
+            #endif
+        }
+
+        float AtmosphereVisibleCoverage(float2 uv)
+        {
+            if (_SvAtmosphereVisibility < .5)
+                return 1.0;
+
+            // 现有遮罩的 alpha 是覆盖。只读取 alpha，不把显示域预乘 RGB 当线性颜色。
+            float2 viewportUv = (uv - _BlitScaleBias.zw) / _BlitScaleBias.xy;
+            return saturate(1.0 - SAMPLE_TEXTURE2D_X(_SvDarknessOverlaysTexture, sampler_PointClamp, viewportUv).a);
+        }
+
+        void AccumulateAtmosphereTap(float2 uv, float centerAlpha, inout float3 sum, inout float weights)
+        {
+            uv = ClampSourceUv(uv);
+            float weight = AtmosphereVisibleCoverage(uv);
+            if (weight <= 0.0001)
+                return;
+
+            // 点采样使颜色和覆盖落在同一像素，不会在覆盖判断之前把遮蔽区混进邻居。
+            float4 source = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_PointClamp, uv);
+            weight *= saturate(1.0 - abs(source.a - centerAlpha));
+            sum += AtmosphereToLinear(source.rgb) * weight;
+            weights += weight;
+        }
+
+        float4 AtmosphereWorld(Varyings input) : SV_Target
+        {
+            UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+            float2 uv = ClampSourceUv(input.texcoord);
+            float4 source = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_PointClamp, uv);
+            float centerCoverage = AtmosphereVisibleCoverage(uv);
+            if (centerCoverage <= 0.0001)
+                return source;
+
+            float3 original = AtmosphereToLinear(source.rgb);
+            float3 color = original;
+            // 端点保护只改变雾色和柔化的响应。遮罩边界仍由真实覆盖决定。
+            float tone = smoothstep(0.0, 0.025, max(original.r, max(original.g, original.b))) *
+                (1.0 - smoothstep(0.72, 1.0, dot(original, float3(0.2126, 0.7152, 0.0722))));
+            if (_SvAtmosSoft.x > 0.0 && _SvAtmosSoft.y > 0.0)
+            {
+                float radius = clamp(_SvAtmosSoft.y, 0.0, 12.0);
+                float2 pixelSize = _SvAtmosphereOutputPixelSize.xy * abs(_BlitScaleBias.xy);
+                float2 delta = pixelSize * radius;
+                float weights = 2.0 * centerCoverage;
+                float3 sum = original * weights;
+                AccumulateAtmosphereTap(uv + float2(delta.x, 0), source.a, sum, weights);
+                AccumulateAtmosphereTap(uv - float2(delta.x, 0), source.a, sum, weights);
+                AccumulateAtmosphereTap(uv + float2(0, delta.y), source.a, sum, weights);
+                AccumulateAtmosphereTap(uv - float2(0, delta.y), source.a, sum, weights);
+                color = lerp(original, sum / weights, saturate(_SvAtmosSoft.x) * tone);
+            }
+            color = lerp(color, _SvAtmosFog.rgb, saturate(_SvAtmosFog.w) * tone);
+            return float4(AtmosphereFromLinear(color), source.a);
         }
 
         // 泛光 RT 存储原作显示编码域的数值，采样与卷积不做颜色空间转换。
@@ -211,6 +294,15 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
             #pragma target 3.5
             #pragma vertex Vert
             #pragma fragment CompositeGrade
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "AtmosphereWorld"
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment AtmosphereWorld
             ENDHLSL
         }
     }

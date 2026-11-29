@@ -15,6 +15,9 @@ namespace Ossastra.WorldRendering.SideView
 {
     public sealed class SideViewComparisonSilksongFeature : ScriptableRendererFeature
     {
+        private static readonly int AtmosphereFogId = Shader.PropertyToID("_SvAtmosFog");
+        private static readonly int AtmosphereSoftId = Shader.PropertyToID("_SvAtmosSoft");
+        private static readonly int AtmosphereFarId = Shader.PropertyToID("_SvAtmosFar");
         private readonly Dictionary<int, CameraPasses> cameras = new();
 
         public override void Create()
@@ -112,6 +115,7 @@ namespace Ossastra.WorldRendering.SideView
             private static readonly int LightRectId = Shader.PropertyToID("_SvHeroLightViewportRect");
             private static readonly int LightTextureId = Shader.PropertyToID("_SvHeroLightTexture");
             private static readonly int LightTintId = Shader.PropertyToID("_SvHeroLightTintGamma");
+            private static readonly int FarFogId = Shader.PropertyToID("_SvAtmosphereFarColorDensity");
             private readonly SideViewRenderComparison comparison;
             private RTHandle cameraColor, cameraDepth, far, farScratch, backdrop;
 
@@ -166,7 +170,21 @@ namespace Ossastra.WorldRendering.SideView
                 }
                 CoreUtils.SetRenderTarget(cmd, cameraColor, cameraDepth);
                 // 回填落在背景深度，保留原来已提交的不透明对象及其深度。
-                Blitter.BlitTexture(cmd, far, new Vector4(1, 1, 0, 0), material, 3);
+                // 可选远景雾用同一个回填步骤，不另建远景 RT。
+                var grade = comparison.SilksongGrade;
+                float farDensity = grade != null && grade.HasProperty(AtmosphereFarId) && grade.HasProperty(AtmosphereFogId)
+                    ? grade.GetFloat(AtmosphereFarId) : 0;
+                int farPass = farDensity > 0
+                    ? material.FindPass("FarFogBackdropCopy") : -1;
+                if (farPass >= 0)
+                {
+                    Vector4 fog = grade.GetVector(AtmosphereFogId);
+                    fog.w = farDensity;
+                    cmd.SetGlobalVector(FarFogId, fog);
+                    Blitter.BlitTexture(cmd, far, new Vector4(1, 1, 0, 0), material, farPass);
+                    cmd.SetGlobalVector(FarFogId, Vector4.zero);
+                }
+                else Blitter.BlitTexture(cmd, far, new Vector4(1, 1, 0, 0), material, 3);
                 context.ExecuteCommandBuffer(cmd);
                 cmd.Clear();
                 var nearDrawing = CreateDrawingSettings(NearTag, ref data, SortingCriteria.CommonTransparent);
@@ -208,6 +226,9 @@ namespace Ossastra.WorldRendering.SideView
             private static readonly int VignetteTextureId = Shader.PropertyToID("_SvVignetteTexture");
             private static readonly int VignetteRectId = Shader.PropertyToID("_SvVignetteViewportRect");
             private static readonly int VignetteTintId = Shader.PropertyToID("_SvVignetteTintGamma");
+            private static readonly int AtmosphereVisibilityId = Shader.PropertyToID("_SvAtmosphereVisibility");
+            private static readonly int AtmospherePixelSizeId = Shader.PropertyToID("_SvAtmosphereOutputPixelSize");
+            private static readonly ProfilingSampler WorldAtmosphereSample = new("Side view scene atmosphere");
             private readonly SideViewRenderComparison comparison;
             private readonly SideViewComparisonDarkness darkness;
             private RTHandle cameraColor, source, bloom, bloomScratch;
@@ -240,6 +261,7 @@ namespace Ossastra.WorldRendering.SideView
                 if (cameraColor?.rt == null || source?.rt == null || bloom?.rt == null || bloomScratch?.rt == null) return;
                 var material = comparison.SilksongGrade;
                 var cmd = CommandBufferPool.Get("Side view B bloom and RGB curves");
+                var camera = data.cameraData.camera;
                 Blitter.BlitCameraTexture(cmd, cameraColor, source);
                 bool hasDarkness = darkness.Prepare(source.rt.width, source.rt.height);
                 if (hasDarkness)
@@ -247,10 +269,23 @@ namespace Ossastra.WorldRendering.SideView
                     darkness.RecordCutout(cmd, data.cameraData.GetGPUProjectionMatrix() * data.cameraData.GetViewMatrix());
                     darkness.RecordSceneBorders(cmd);
                     darkness.BindOverlays(cmd);
+                }
+
+                int atmospherePass = WorldAtmospherePass(material);
+                if (atmospherePass >= 0)
+                {
+                    RecordWorldAtmosphere(cmd, material, atmospherePass, camera, hasDarkness);
+                    if (hasDarkness)
+                        Blitter.BlitCameraTexture(cmd, cameraColor, source, darkness.Material, SideViewComparisonDarkness.CompositePass);
+                    else
+                        Blitter.BlitCameraTexture(cmd, cameraColor, source);
+                }
+                else if (hasDarkness)
+                {
                     Blitter.BlitCameraTexture(cmd, source, cameraColor, darkness.Material, SideViewComparisonDarkness.CompositePass);
                     Blitter.BlitCameraTexture(cmd, cameraColor, source);
-                    comparison.LastDarknessFrame = Time.frameCount;
                 }
+                if (hasDarkness) comparison.LastDarknessFrame = Time.frameCount;
                 if (comparison.TryGetHeroPosition(out var position) && comparison.TryGetVignetteRect(darkness.VignetteScale(position), out var rect))
                 {
                     cmd.SetGlobalTexture(VignetteTextureId, comparison.Vignette);
@@ -285,6 +320,31 @@ namespace Ossastra.WorldRendering.SideView
                 context.ExecuteCommandBuffer(cmd);
                 CommandBufferPool.Release(cmd);
                 comparison.LastGradeFrame = Time.frameCount;
+            }
+
+            private static int WorldAtmospherePass(Material material)
+            {
+                if (material == null || !material.HasProperty(AtmosphereFogId) || !material.HasProperty(AtmosphereSoftId))
+                    return -1;
+
+                Vector4 fog = material.GetVector(AtmosphereFogId);
+                Vector4 soft = material.GetVector(AtmosphereSoftId);
+                return fog.w > 0 || (soft.x > 0 && soft.y > 0) ? material.FindPass("AtmosphereWorld") : -1;
+            }
+
+            private void RecordWorldAtmosphere(CommandBuffer cmd, Material material, int pass, Camera camera, bool hasDarkness)
+            {
+                // 用最终相机视口像素解释半径。源 RT 的采样范围由 shader 按当次 Blit 的比例钳制。
+                using (new ProfilingScope(cmd, WorldAtmosphereSample))
+                {
+                    cmd.SetGlobalFloat(AtmosphereVisibilityId, hasDarkness ? 1 : 0);
+                    cmd.SetGlobalVector(AtmospherePixelSizeId,
+                        new Vector4(1f / Mathf.Max(1, camera.pixelWidth), 1f / Mathf.Max(1, camera.pixelHeight), 0, 0));
+                    cmd.SetGlobalVector(SourceSizeId, TexelSize(source));
+                    Blitter.BlitCameraTexture(cmd, source, cameraColor, material, pass);
+                    cmd.SetGlobalVector(AtmospherePixelSizeId, Vector4.zero);
+                    cmd.SetGlobalFloat(AtmosphereVisibilityId, 0);
+                }
             }
 
             public void Dispose()
