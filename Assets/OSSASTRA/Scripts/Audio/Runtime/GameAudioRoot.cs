@@ -61,6 +61,8 @@ namespace Ossastra.Audio
         public SfxArbitrator Sfx{get;private set;}
         public SfxVoicePlayer SfxPlayer{get;private set;}
         public GameAudioMixService UnifiedMix{get;private set;}
+        public AudioFocusController Focus { get; } = new AudioFocusController();
+        public bool AudioFocusReady => IsOwner && isActiveAndEnabled && UnifiedMix?.AudioFocusReady == true;
         public string WorldScopeId=>Sfx?.WorldScopeId??"";
         public int SourceLeaseCount=>sources.Count;
         public bool SfxAvailable=>IsOwner&&isActiveAndEnabled&&SfxPlayer!=null&&UnifiedMix!=null&&UnifiedMix.IsConfigured&&!string.IsNullOrEmpty(WorldScopeId);
@@ -164,10 +166,12 @@ namespace Ossastra.Audio
                 }
                 else Status="无合法音乐配置";
             }
-            Mix.Tick(Time.unscaledDeltaTime);
+            float delta = Time.unscaledDeltaTime;
+            Mix.Tick(delta);
+            Focus.Tick(delta);
             bool unified=UnifiedMix!=null&&UnifiedMix.IsConfigured;
-            if(unified&&!UnifiedMix.Tick())SfxStatus=UnifiedMix.LastError;
-            Transport.Tick(now,Time.unscaledDeltaTime,unified?Mix.LocalCurrentGain:Mix.CurrentGain);
+            if(unified&&!UnifiedMix.Tick(Focus))SfxStatus=UnifiedMix.LastError;
+            Transport.Tick(now,delta,unified?Mix.LocalCurrentGain:Mix.CurrentGain);
             // 当前角色的听点先于空间衰减/遮挡更新；相机高度与地图边界不能改变自身音色。
             listenerRig?.Tick();
             if(SfxPlayer!=null)
@@ -275,7 +279,20 @@ namespace Ossastra.Audio
         private void OnApplicationFocus(bool focused){if(Mix!=null)Mix.Focused=focused;}
         private void OnEnable()
         {if(IsOwner&&Sfx!=null){if(listenerRig==null)listenerRig=new GameplayAudioListener(gameObject);var scene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();if(string.IsNullOrEmpty(Sfx.WorldScopeId))BeginSfxWorld(scene.path+"#"+scene.handle);OnActiveAudioScene(default,scene);}}
-        private void OnDisable(){if(IsOwner){listenerRig?.Dispose();listenerRig=null;explicitStop=true;Transport?.Stop();Mix?.ClearSnapshots();foreach(var source in new List<SfxSourceHandle>(sources))source.Dispose();SfxPlayer?.StopWorld();sceneScope=null;}}
+        private void OnDisable()
+        {
+            if (!IsOwner) return;
+            Focus.Clear();
+            UnifiedMix?.ResetAudioFocus();
+            listenerRig?.Dispose();
+            listenerRig = null;
+            explicitStop = true;
+            Transport?.Stop();
+            Mix?.ClearSnapshots();
+            foreach (var source in new List<SfxSourceHandle>(sources)) source.Dispose();
+            SfxPlayer?.StopWorld();
+            sceneScope = null;
+        }
         private void OnDestroy()
         {if(!IsOwner)return;listenerRig?.Dispose();listenerRig=null;UnityEngine.SceneManagement.SceneManager.activeSceneChanged-=OnActiveAudioScene;SfxPlayer?.Dispose();Transport?.Dispose();Mix?.ClearSnapshots();if(baselineProfile!=null)Destroy(baselineProfile);if(Instance==this)Instance=null;IsOwner=false;}
     }

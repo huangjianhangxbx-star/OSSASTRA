@@ -1,5 +1,23 @@
 %YAML 1.1
 %TAG !u! tag:yousandi.cn,2023:
+--- !u!244 &-8672897689445596043
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: 99007a559919f0c44b149845b308c3f0
+  m_EffectName: Lowpass
+  m_MixLevel: b29fce23bd524b2479e718104798195d
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: a9f5a21f4a4488349ac4dd963368c0ca
+  - m_ParameterName: Resonance
+    m_GUID: e8ed593b0da17544d92083bd907c5c08
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
 --- !u!244 &-8408919372687095986
 AudioMixerEffectController:
   m_ObjectHideFlags: 3
@@ -29,6 +47,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: 6154515214260816058}
+  - {fileID: -8672897689445596043}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -59,6 +78,78 @@ AudioMixerGroupController:
   m_Mute: 0
   m_Solo: 0
   m_BypassEffects: 0
+--- !u!244 &-7151231301262064903
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: 873acf109ec55d04c933f36caf2ecae8
+  m_EffectName: Lowpass
+  m_MixLevel: 711a9ec7e00a02a459c047e957f8892f
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: f500182c4bc628245897e6bc7f07c90d
+  - m_ParameterName: Resonance
+    m_GUID: 4a13615328c90d649aaa17cd92d61a55
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
+--- !u!244 &-6731880994378481465
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: f33e41e807c5fbc4c94664e5bc30e45d
+  m_EffectName: Lowpass
+  m_MixLevel: ff5f54376a0477d4f864af7edb40684b
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: 30389880d38d95a48bba19f79a4212b6
+  - m_ParameterName: Resonance
+    m_GUID: 91528b5b2c50541489582859c8755376
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
+--- !u!244 &-6549921471926681209
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: caab9bc3a4310464f9d40033b5388b0e
+  m_EffectName: Lowpass
+  m_MixLevel: aae2030616edf7e43b4bd2c3f711efa6
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: 534e8ecd9c665ac4087f39b006bcbc44
+  - m_ParameterName: Resonance
+    m_GUID: 92ead6e0d1a4c2a4f8ef9144fdad7d85
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
+--- !u!244 &-5788466215825508186
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: 8fcb99ca67a1934499f88dd792acb917
+  m_EffectName: Lowpass
+  m_MixLevel: 96e7684123120c04fa5c1b12592e2fc5
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: 390b3a8cc929d87459a642395274dd52
+  - m_ParameterName: Resonance
+    m_GUID: 38b6c75b798d8d74a9e6a5a7601fb06d
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
 --- !u!243 &-5601408796575369880
 AudioMixerGroupController:
   m_ObjectHideFlags: 0
@@ -74,6 +165,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: -4788322535265177287}
+  - {fileID: -7151231301262064903}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -121,6 +213,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: 3115612782696397825}
+  - {fileID: 5205620445967850169}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -175,6 +268,22 @@ AudioMixerController:
     name: VoiceGain
   - guid: 7d7fae926ebac2942b2310886a91d765
     name: AmbienceGain
+  - guid: f500182c4bc628245897e6bc7f07c90d
+    name: AudioFocusBgmCutoffHz
+  - guid: a9f5a21f4a4488349ac4dd963368c0ca
+    name: AudioFocusPlayerCutoffHz
+  - guid: b2e4221899036d447b1c7579680638d9
+    name: AudioFocusCompanionCutoffHz
+  - guid: 390b3a8cc929d87459a642395274dd52
+    name: AudioFocusEnemyCutoffHz
+  - guid: 534e8ecd9c665ac4087f39b006bcbc44
+    name: AudioFocusUICutoffHz
+  - guid: 5c0c928fafa5c4d46965f259258ee4a2
+    name: AudioFocusInteractionCutoffHz
+  - guid: 16b5a8346ca86c14cbf80b0e9b764b1f
+    name: AudioFocusVoiceCutoffHz
+  - guid: 30389880d38d95a48bba19f79a4212b6
+    name: AudioFocusAmbienceCutoffHz
   m_AudioMixerGroupViews: []
   m_CurrentViewIndex: 0
   m_TargetSnapshot: {fileID: 24500006}
@@ -222,7 +331,23 @@ AudioMixerSnapshotController:
   m_Name: Snapshot
   m_AudioMixer: {fileID: 24100000}
   m_SnapshotID: bf7bca023cea5264ab034ffa7ec9cc65
-  m_FloatValues: {}
+  m_FloatValues:
+    4994a3601a2022b4db096b1b9b7e4bea: 1
+    30389880d38d95a48bba19f79a4212b6: 22000
+    92ead6e0d1a4c2a4f8ef9144fdad7d85: 1
+    4a13615328c90d649aaa17cd92d61a55: 1
+    f0abe624e713d114483bfa11eeb5fa20: 1
+    16b5a8346ca86c14cbf80b0e9b764b1f: 22000
+    b2e4221899036d447b1c7579680638d9: 22000
+    20a72b49dfed9194c8a35f62be91e32b: 1
+    e8ed593b0da17544d92083bd907c5c08: 1
+    38b6c75b798d8d74a9e6a5a7601fb06d: 1
+    91528b5b2c50541489582859c8755376: 1
+    f500182c4bc628245897e6bc7f07c90d: 22000
+    390b3a8cc929d87459a642395274dd52: 22000
+    534e8ecd9c665ac4087f39b006bcbc44: 22000
+    a9f5a21f4a4488349ac4dd963368c0ca: 22000
+    5c0c928fafa5c4d46965f259258ee4a2: 22000
   m_TransitionOverrides: {}
 --- !u!243 &2793857451015794063
 AudioMixerGroupController:
@@ -239,6 +364,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: 5232056119945163368}
+  - {fileID: -6731880994378481465}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -254,6 +380,42 @@ AudioMixerEffectController:
   m_EffectName: Attenuation
   m_MixLevel: c89b28a4923c0ac4f83c8a1a98d8390b
   m_Parameters: []
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
+--- !u!244 &4098455108481063097
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: 9d258ebe68968204f95d59319190cca2
+  m_EffectName: Lowpass
+  m_MixLevel: 228f8ba2042246a44840e07938cbe6fb
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: b2e4221899036d447b1c7579680638d9
+  - m_ParameterName: Resonance
+    m_GUID: f0abe624e713d114483bfa11eeb5fa20
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
+--- !u!244 &5205620445967850169
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: d8f75cd9eab31224e8151e7d88b0f9a9
+  m_EffectName: Lowpass
+  m_MixLevel: bd51a31865b7ec24fb14dd8d6fccb3b3
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: 5c0c928fafa5c4d46965f259258ee4a2
+  - m_ParameterName: Resonance
+    m_GUID: 4994a3601a2022b4db096b1b9b7e4bea
   m_SendTarget: {fileID: 0}
   m_EnableWetMix: 0
   m_Bypass: 0
@@ -286,6 +448,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: 7137341381845775624}
+  - {fileID: -5788466215825508186}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -319,6 +482,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: -692136742953207634}
+  - {fileID: 7569270599933809120}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -334,6 +498,24 @@ AudioMixerEffectController:
   m_EffectName: Attenuation
   m_MixLevel: 470fbf3a6cb6a794ba48d9e2d00d2027
   m_Parameters: []
+  m_SendTarget: {fileID: 0}
+  m_EnableWetMix: 0
+  m_Bypass: 0
+--- !u!244 &7569270599933809120
+AudioMixerEffectController:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: OSSASTRA Audio Focus Lowpass
+  m_EffectID: 3ad02dc75b05c504e9e7fecc12348e74
+  m_EffectName: Lowpass
+  m_MixLevel: a83195a09d6fda841928bd85067c1fd7
+  m_Parameters:
+  - m_ParameterName: Cutoff freq
+    m_GUID: 16b5a8346ca86c14cbf80b0e9b764b1f
+  - m_ParameterName: Resonance
+    m_GUID: 20a72b49dfed9194c8a35f62be91e32b
   m_SendTarget: {fileID: 0}
   m_EnableWetMix: 0
   m_Bypass: 0
@@ -366,6 +548,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: -8408919372687095986}
+  - {fileID: 4098455108481063097}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0
@@ -385,6 +568,7 @@ AudioMixerGroupController:
   m_Send: 00000000000000000000000000000000
   m_Effects:
   - {fileID: 7652858609582908595}
+  - {fileID: -6549921471926681209}
   m_UserColorIndex: 0
   m_Mute: 0
   m_Solo: 0

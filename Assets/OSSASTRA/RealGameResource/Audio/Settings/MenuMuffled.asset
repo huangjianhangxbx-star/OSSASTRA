@@ -1,0 +1,66 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6e8362998bd65874db7019157b61cb5c, type: 3}
+  m_Name: MenuMuffled
+  m_EditorClassIdentifier: 
+  presetName: "\u4E3B\u83DC\u5355 \xB7 \u6342\u8033"
+  enterSeconds: 0.25
+  exitSeconds: 0.4
+  groups:
+  - group: 0
+    participates: 1
+    attenuationEnabled: 1
+    attenuationDb: -6
+    lowPassEnabled: 1
+    cutoffHz: 1800
+  - group: 1
+    participates: 1
+    attenuationEnabled: 1
+    attenuationDb: -8
+    lowPassEnabled: 1
+    cutoffHz: 1800
+  - group: 2
+    participates: 1
+    attenuationEnabled: 1
+    attenuationDb: -8
+    lowPassEnabled: 1
+    cutoffHz: 1800
+  - group: 3
+    participates: 1
+    attenuationEnabled: 1
+    attenuationDb: -8
+    lowPassEnabled: 1
+    cutoffHz: 1800
+  - group: 4
+    participates: 0
+    attenuationEnabled: 1
+    attenuationDb: 0
+    lowPassEnabled: 1
+    cutoffHz: 22000
+  - group: 5
+    participates: 1
+    attenuationEnabled: 1
+    attenuationDb: -8
+    lowPassEnabled: 1
+    cutoffHz: 1800
+  - group: 6
+    participates: 0
+    attenuationEnabled: 1
+    attenuationDb: 0
+    lowPassEnabled: 1
+    cutoffHz: 22000
+  - group: 7
+    participates: 1
+    attenuationEnabled: 1
+    attenuationDb: -10
+    lowPassEnabled: 1
+    cutoffHz: 1600
