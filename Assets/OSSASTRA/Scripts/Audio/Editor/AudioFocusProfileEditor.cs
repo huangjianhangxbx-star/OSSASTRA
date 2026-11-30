@@ -25,9 +25,9 @@ namespace Ossastra.Audio
             DrawMusic(groups);
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("过渡时间", EditorStyles.boldLabel);
-            DrawNumber(serializedObject.FindProperty(nameof(AudioFocusProfileSO.enterSeconds)), "淡入时长（秒）",
+            DrawSlider(serializedObject.FindProperty(nameof(AudioFocusProfileSO.enterSeconds)), "淡入时长（秒）",
                 "打开界面后，达到目标音量和低通截止频率所需的时间。", 0f, 10f);
-            DrawNumber(serializedObject.FindProperty(nameof(AudioFocusProfileSO.exitSeconds)), "恢复时长（秒）",
+            DrawSlider(serializedObject.FindProperty(nameof(AudioFocusProfileSO.exitSeconds)), "恢复时长（秒）",
                 "关闭界面后，恢复原声所需的时间。", 0f, 10f);
 
             EditorGUILayout.Space();
@@ -64,11 +64,10 @@ namespace Ossastra.Audio
             {
                 EditorGUILayout.PropertyField(lowPass, new GUIContent("启用低通"));
                 using (new EditorGUI.DisabledScope(!lowPass.boolValue))
-                    DrawNumber(entry.FindPropertyRelative(nameof(AudioFocusEntry.cutoffHz)), "低通截止（Hz）",
-                        "频率越低，滤掉的高频越多，音乐越闷。", AudioFocusProfileSO.MinCutoffHz, AudioFocusProfileSO.NeutralCutoffHz);
+                    DrawCutoffSlider(entry.FindPropertyRelative(nameof(AudioFocusEntry.cutoffHz)));
                 EditorGUILayout.PropertyField(attenuation, new GUIContent("启用衰减"));
                 using (new EditorGUI.DisabledScope(!attenuation.boolValue))
-                    DrawNumber(entry.FindPropertyRelative(nameof(AudioFocusEntry.attenuationDb)), "额外衰减（dB）",
+                    DrawSlider(entry.FindPropertyRelative(nameof(AudioFocusEntry.attenuationDb)), "额外衰减（dB）",
                         "数值越负，菜单中的音乐越轻。", -80f, 0f);
             }
         }
@@ -124,16 +123,46 @@ namespace Ossastra.Audio
             entry.isExpanded = true;
         }
 
-        private static void DrawNumber(SerializedProperty property, string name, string tooltip, float min, float max)
+        private static void DrawSlider(SerializedProperty property, string name, string tooltip, float min, float max)
+            => EditorGUILayout.Slider(property, min, max, new GUIContent(name, tooltip));
+
+        private static void DrawCutoffSlider(SerializedProperty property)
         {
             var rect = EditorGUILayout.GetControlRect();
-            var label = EditorGUI.BeginProperty(rect, new GUIContent(name, tooltip), property);
-            EditorGUI.BeginChangeCheck();
-            float value = EditorGUI.FloatField(rect, label, property.floatValue);
-            if (EditorGUI.EndChangeCheck() && !float.IsNaN(value) && !float.IsInfinity(value))
-                property.floatValue = Mathf.Clamp(value, min, max);
+            var label = EditorGUI.BeginProperty(rect, new GUIContent("低通截止（Hz）",
+                "往左滤掉更多高频。滑条按对数分布，右侧可输入精确频率。"), property);
+            var controls = EditorGUI.PrefixLabel(rect, label);
+            float fieldWidth = Mathf.Min(EditorGUIUtility.fieldWidth + 12f, controls.width * 0.5f);
+            const float spacing = 4f;
+            var sliderRect = new Rect(controls.x, controls.y, Mathf.Max(0f, controls.width - fieldWidth - spacing), controls.height);
+            var fieldRect = new Rect(controls.xMax - fieldWidth, controls.y, fieldWidth, controls.height);
+
+            using (new EditorGUI.IndentLevelScope(-EditorGUI.indentLevel))
+            {
+                EditorGUI.BeginChangeCheck();
+                float position = GUI.HorizontalSlider(sliderRect, CutoffSliderPosition(property.floatValue), 0f, 1f);
+                if (EditorGUI.EndChangeCheck())
+                    property.floatValue = Mathf.Round(CutoffAtSliderPosition(position));
+
+                EditorGUI.BeginChangeCheck();
+                float hz = EditorGUI.DelayedFloatField(fieldRect, property.floatValue);
+                if (EditorGUI.EndChangeCheck() && !float.IsNaN(hz) && !float.IsInfinity(hz))
+                    property.floatValue = Mathf.Clamp(hz, AudioFocusProfileSO.MinCutoffHz, AudioFocusProfileSO.NeutralCutoffHz);
+            }
             EditorGUI.EndProperty();
         }
+
+        private const float CutoffRatio = AudioFocusProfileSO.NeutralCutoffHz / AudioFocusProfileSO.MinCutoffHz;
+
+        private static float CutoffSliderPosition(float hz)
+        {
+            float min = AudioFocusProfileSO.MinCutoffHz;
+            float safeHz = float.IsNaN(hz) ? min : Mathf.Clamp(hz, min, AudioFocusProfileSO.NeutralCutoffHz);
+            return Mathf.Log(safeHz / min, CutoffRatio);
+        }
+
+        private static float CutoffAtSliderPosition(float position)
+            => AudioFocusProfileSO.MinCutoffHz * Mathf.Pow(CutoffRatio, position);
 
         private static void DrawLiveMusic(AudioFocusProfileSO profile)
         {
