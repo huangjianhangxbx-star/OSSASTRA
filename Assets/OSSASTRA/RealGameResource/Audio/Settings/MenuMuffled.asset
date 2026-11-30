@@ -13,33 +13,33 @@ MonoBehaviour:
   m_Name: MenuMuffled
   m_EditorClassIdentifier: 
   presetName: "\u4E3B\u83DC\u5355 \xB7 \u6342\u8033"
-  enterSeconds: 0.25
+  enterSeconds: 0.18
   exitSeconds: 0.4
   groups:
   - group: 0
     participates: 1
     attenuationEnabled: 1
-    attenuationDb: -6
+    attenuationDb: -7.5
     lowPassEnabled: 1
-    cutoffHz: 1800
+    cutoffHz: 850
   - group: 1
     participates: 1
     attenuationEnabled: 1
     attenuationDb: -8
     lowPassEnabled: 1
-    cutoffHz: 1800
+    cutoffHz: 1000
   - group: 2
     participates: 1
     attenuationEnabled: 1
     attenuationDb: -8
     lowPassEnabled: 1
-    cutoffHz: 1800
+    cutoffHz: 1000
   - group: 3
     participates: 1
     attenuationEnabled: 1
     attenuationDb: -8
     lowPassEnabled: 1
-    cutoffHz: 1800
+    cutoffHz: 1000
   - group: 4
     participates: 0
     attenuationEnabled: 1
@@ -51,7 +51,7 @@ MonoBehaviour:
     attenuationEnabled: 1
     attenuationDb: -8
     lowPassEnabled: 1
-    cutoffHz: 1800
+    cutoffHz: 1000
   - group: 6
     participates: 0
     attenuationEnabled: 1
@@ -63,4 +63,4 @@ MonoBehaviour:
     attenuationEnabled: 1
     attenuationDb: -10
     lowPassEnabled: 1
-    cutoffHz: 1600
+    cutoffHz: 800

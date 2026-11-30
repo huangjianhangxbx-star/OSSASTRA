@@ -69,19 +69,33 @@ namespace Ossastra.Audio
             internal readonly object Owner;
             internal readonly AudioFocusProfileSO Profile;
             internal readonly AudioFocusTarget[] Targets;
-            internal readonly float EnterSeconds, ExitSeconds;
+            internal float EnterSeconds, ExitSeconds;
             internal bool Active;
             internal double Progress;
             internal AudioFocusLease Lease;
             internal float Weight => (float)Progress;
+            private int settingsRevision;
 
-            internal Request(object owner, AudioFocusProfileSO profile, AudioFocusTarget[] targets)
+            internal Request(object owner, AudioFocusProfileSO profile, AudioFocusTarget[] targets, int revision)
             {
                 Owner = owner;
                 Profile = profile;
                 Targets = targets;
+                settingsRevision = revision;
                 EnterSeconds = profile.EnterSeconds;
                 ExitSeconds = profile.ExitSeconds;
+            }
+
+            internal bool RefreshSettings()
+            {
+                if (Profile == null) return false;
+                int revision = Profile.SettingsRevision;
+                if (revision == settingsRevision) return false;
+                Profile.ReadTargets(Targets);
+                EnterSeconds = Profile.EnterSeconds;
+                ExitSeconds = Profile.ExitSeconds;
+                settingsRevision = revision;
+                return true;
             }
         }
 
@@ -109,10 +123,12 @@ namespace Ossastra.Audio
             if (request == null)
             {
                 var targets = new AudioFocusTarget[AudioFocusProfileSO.GroupCount];
+                int revision = profile.SettingsRevision;
                 if (!profile.ReadTargets(targets)) return null;
-                request = new Request(owner, profile, targets);
+                request = new Request(owner, profile, targets, revision);
                 requests.Add(request);
             }
+            else request.RefreshSettings();
             // 同一作用域快速重开时沿用当前响度与截止频率，旧句柄在给出新句柄前失效。
             request.Lease?.Detach();
             request.Lease = new AudioFocusLease(this, request);
@@ -145,9 +161,14 @@ namespace Ossastra.Audio
             {
                 Request request = requests[index];
                 double previous = request.Progress;
-                if (request.Active && previous < 1d)
-                    request.Progress = Math.Min(1d, previous + (double)unscaledSeconds / request.EnterSeconds);
-                else if (!request.Active)
+                if (request.Active)
+                {
+                    changed |= request.RefreshSettings();
+                    if (previous < 1d)
+                        request.Progress = request.EnterSeconds == 0f ? 1d :
+                            Math.Min(1d, previous + (double)unscaledSeconds / request.EnterSeconds);
+                }
+                else
                 {
                     request.Progress = Math.Max(0d, previous - (double)unscaledSeconds / request.ExitSeconds);
                     if (request.Progress == 0d) RemoveAt(index);
@@ -168,6 +189,8 @@ namespace Ossastra.Audio
         internal void Release(Request request, AudioFocusLease lease)
         {
             if (!ReferenceEquals(request.Lease, lease) || !request.Active) return;
+            // 淡出从本次已生效的混音开始，离开后继续编辑预设不会改变这段尾音。
+            if (request.Profile != null) request.ExitSeconds = request.Profile.ExitSeconds;
             request.Active = false;
             ActiveCount--;
             if (request.ExitSeconds == 0f || request.Progress == 0d) RemoveAt(requests.IndexOf(request));

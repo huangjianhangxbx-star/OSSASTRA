@@ -5,6 +5,7 @@
  */
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 
 namespace Ossastra.Audio
@@ -44,7 +45,14 @@ namespace Ossastra.Audio
         [Tooltip("独立选择要处理的分组。空列表为中性。")]
         public AudioFocusEntry[] groups = Array.Empty<AudioFocusEntry>();
 
+        private int settingsRevision;
+
         public bool HasEffects => ReadTargets(null);
+
+        /// <summary>代码直接修改预设后通知现有作用域在下一帧更新。</summary>
+        public void NotifySettingsChanged() => Interlocked.Increment(ref settingsRevision);
+
+        private void OnValidate() => NotifySettingsChanged();
 
         public string ConfigurationIssue
         {
@@ -77,11 +85,13 @@ namespace Ossastra.Audio
 
         internal float EnterSeconds => SafeDuration(enterSeconds);
         internal float ExitSeconds => SafeDuration(exitSeconds);
+        internal int SettingsRevision => Volatile.Read(ref settingsRevision);
         internal static bool GroupValid(AudioFocusGroup group) => (uint)group < GroupCount;
         internal static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 
         internal bool ReadTargets(AudioFocusTarget[] result)
         {
+            if (result != null) Array.Clear(result, 0, result.Length);
             if (groups == null) return false;
             bool nonNeutral = false;
             foreach (AudioFocusEntry entry in groups)
