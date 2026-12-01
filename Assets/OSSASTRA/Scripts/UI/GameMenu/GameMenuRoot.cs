@@ -16,18 +16,20 @@ namespace Ossastra.UI.GameMenu
     [DisallowMultipleComponent]
     public sealed class GameMenuRoot : MonoBehaviour
     {
-        private static readonly string[] Titles = { "记录", "技能", "装备", "遗物", "收集", "信息", "地图" };
+        private static readonly string[] Titles = { "记录", "技能", "装备", "遗物", "收集", "信息", "地图", "调试项" };
         private static readonly string[] Directions =
         {
             "", "方向键  选择", "1 / 3  分类    方向键  选择", "方向键  选择",
             "滚轮  浏览    方向键  选择", "1 / 3  分类    方向键  选择",
-            "Tab  归位    1 / 3  区域    Shift  休息点    滚轮  缩放    Enter  标记"
+            "Tab  归位    1 / 3  区域    Shift  休息点    滚轮  缩放    Enter  标记",
+            "滚轮  浏览    方向键  选择    Enter  切换"
         };
         private static readonly string[] PadDirections =
         {
             "", "十字键  选择", "LT / RT  分类    十字键  选择", "十字键  选择",
             "十字键  浏览", "LT / RT  分类    十字键  选择",
-            "Start  归位    LT / RT  区域    Y  休息点    A  标记"
+            "Start  归位    LT / RT  区域    Y  休息点    A  标记",
+            "十字键  选择    A  切换"
         };
 
         [SerializeField] private GameMenuTheme theme;
@@ -48,10 +50,12 @@ namespace Ossastra.UI.GameMenu
         private const string PresentationResource = "GameMenu/CharacterPresentation";
         private static readonly int CurtainShapeId = Shader.PropertyToID("_StageShape");
 
-        private readonly GameMenuPageNavigation[] pages = new GameMenuPageNavigation[7];
-        private readonly Text[] tabLabels = new Text[7];
-        private readonly Image[] nodes = new Image[7];
-        private readonly Image[] tabLights = new Image[7];
+        private readonly GameMenuPageNavigation[] pages = new GameMenuPageNavigation[Titles.Length];
+        private readonly Text[] tabLabels = new Text[Titles.Length];
+        private readonly Image[] nodes = new Image[Titles.Length];
+        private readonly Image[] tabLights = new Image[Titles.Length];
+        private const int DebugPage = 7;
+        private MenuGameplayDebug debugPage;
         private Text previousHint, nextHint, footerHint, closeHint;
         private Text soundHint, saveHint;
         private RectTransform footer, characterChoices;
@@ -411,6 +415,7 @@ namespace Ossastra.UI.GameMenu
                 nodes[i].color = current ? theme.Accent : theme.Muted;
                 tabLights[i].gameObject.SetActive(current);
             }
+            if (index == DebugPage) debugPage.Refresh();
             UpdateHints(index);
             if (restoreFocus) pages[index]?.RefreshFocus();
             RefreshOverviewInteraction();
@@ -472,7 +477,10 @@ namespace Ossastra.UI.GameMenu
             BuildShell();
             for (int i = 0; i < Titles.Length; i++)
             {
-                GameMenuPages.Build(i, pageRoots[i], theme, presentationProfile != null);
+                if (i == DebugPage)
+                    debugPage = new MenuGameplayDebug(new MenuPageBuilder(pageRoots[i], theme), () => party, presentationProfile);
+                else
+                    GameMenuPages.Build(i, pageRoots[i], theme, presentationProfile != null);
                 pages[i] = pageRoots[i].GetComponent<GameMenuPageNavigation>();
             }
             if (presentationProfile != null) BuildCharacterPresentationControls();
@@ -510,7 +518,7 @@ namespace Ossastra.UI.GameMenu
             for (int i = 0; i < Titles.Length; i++)
             {
                 int index = i;
-                float x = 296 + i * 221;
+                float x = Mathf.Lerp(296f, 1622f, (float)i / (Titles.Length - 1));
                 var tab = NewRect(Titles[i], top, x - 80, 22, 160, 91);
                 var hit = tab.gameObject.AddComponent<Image>();
                 hit.color = Color.clear;

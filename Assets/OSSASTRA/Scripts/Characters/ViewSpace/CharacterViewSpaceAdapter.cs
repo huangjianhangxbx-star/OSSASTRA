@@ -21,6 +21,7 @@ namespace Ossastra.Characters.ViewSpace
         private Vector3 right = Vector3.right, forward = Vector3.forward;
         private bool initialized, frameValid, hasPresentation, inputCaptured;
         private float presentationFacing = 1;
+        private Quaternion traversalRoll = Quaternion.identity;
         public bool IsEffective => initialized && isActiveAndEnabled && frameValid && ContextAlive;
         public object ContextOwner => contextOwner;
         public ICharacterViewContext Context => ContextAlive ? context : null;
@@ -77,7 +78,7 @@ namespace Ossastra.Characters.ViewSpace
                 hasPresentation = true;
             }
             // 无效上下文/禁用时会还原本地旋转；恢复冻结观察也要重新应用同一缓存平面，不能只恢复方向基。
-            visualRoot.rotation = presentationRotation;
+            visualRoot.rotation = presentationRotation * traversalRoll;
             frameValid = true;
         }
 
@@ -104,7 +105,14 @@ namespace Ossastra.Characters.ViewSpace
         {
             Suspend(); contextOwner = null; context = null; inputCaptured = false; hasPresentation = false;
         }
-        private void RestoreVisual() { if (initialized && visualRoot != null) visualRoot.localRotation = originalLocalRotation; }
+        public void SetTraversalRoll(float degrees)
+        {
+            traversalRoll = Quaternion.AngleAxis(degrees, Vector3.forward);
+            if (IsEffective) visualRoot.rotation = presentationRotation * traversalRoll;
+            else RestoreVisual();
+        }
+
+        private void RestoreVisual() { if (initialized && visualRoot != null) visualRoot.localRotation = originalLocalRotation * traversalRoll; }
         private void OnDisable() => Suspend();
         private void OnDestroy() => Dispose();
     }

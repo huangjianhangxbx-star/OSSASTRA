@@ -22,7 +22,7 @@ namespace Ossastra.SceneVisibility
         public Vector2 CenterViewport { get; private set; }
         public float BodyPixels { get; private set; }
         public float CorePixels { get; private set; }
-        public bool Eligible => actor != null && actor.isActiveAndEnabled && actor.IsAlive && isActiveAndEnabled;
+        public bool Eligible => actor != null && actor.isActiveAndEnabled && actor.IsAlive && actor.IsWorldPresent && isActiveAndEnabled;
 
         public bool Project(Camera camera, float padding)
         {

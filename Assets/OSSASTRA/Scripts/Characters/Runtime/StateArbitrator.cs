@@ -151,6 +151,20 @@ namespace Ossastra.Characters
             owner.StateStamina?.Tick(owner.SimulationTime, !Combat.Runtime.IsActive && !Dodge.IsActive && !WeaponPosture.IsActive && owner.CanSimulateIntent);
             RefreshSnapshots();
         }
+        internal void TickStored(float delta)
+        {
+            if (!owner.IsAlive || owner.IsSimulationSuspended || owner.IsLocalHitStop) return;
+            owner.StateStatusEffects?.Tick(delta);
+            owner.StateVitals?.TickResources(delta);
+            owner.StatePosture?.Tick(delta, false);
+            Tick(Combat, delta);
+            owner.StateAbilities?.TickEffects(delta);
+            if (owner.StateAbilities == null) owner.StateSkills?.TickEffects(delta);
+            if (owner.StateAbilities == null) owner.StateOffhand?.Tick(delta, false);
+            owner.StateStamina?.Tick(owner.SimulationTime, owner.CanSimulateIntent);
+            owner.UpdateActionPosture();
+        }
+
         private void RefreshSnapshots()
         {
             if (Combat.LastFact.StartsWith("Rejected", StringComparison.Ordinal)) lastRejection = Combat.LastFact;

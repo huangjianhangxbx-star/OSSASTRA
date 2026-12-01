@@ -14,15 +14,19 @@ namespace Ossastra.Characters
         {
             internal readonly CharacterActionRequest Request;
             internal readonly ConfiguredActionSnapshot Phase;
+            internal readonly ActionDefinitionSO Definition;
+            internal readonly CharacterMainAction.PreparedStage Stage;
             internal readonly float Cost;
             internal readonly string RecoveryMarker;
 
             internal PreparedSwitchAttack(CharacterActionRequest request, ConfiguredActionSnapshot phase,
-                float cost, string recoveryMarker)
+                ActionDefinitionSO definition, CharacterMainAction.PreparedStage stage, string recoveryMarker)
             {
                 Request = request;
                 Phase = phase;
-                Cost = cost;
+                Definition = definition;
+                Stage = stage;
+                Cost = definition.staminaCost;
                 RecoveryMarker = recoveryMarker;
             }
         }
@@ -75,17 +79,35 @@ namespace Ossastra.Characters
             owner.StateOrienter.FaceAttackDirection();
         }
 
-        internal bool TryPrepareSwitchAttack(ActionDefinitionSO definition, out PreparedSwitchAttack prepared, out string reason)
+        internal bool TryPrepareSwitchAttack(ActionDefinitionSO definition, bool currentBasic, out PreparedSwitchAttack prepared, out string reason)
         {
             prepared = default;
+            CharacterMainAction.PreparedStage stage = null;
+            var main = owner.StateMainAction;
+            if (currentBasic && main != null)
+            {
+                main.RefreshWhenIdle();
+                if (!main.AllowsBasicRequest) { reason = "主手连段尚未收招"; return false; }
+                if (main.Sequence != null)
+                {
+                    if (!main.TryPrepare(0, out stage)) { reason = main.LastResult; return false; }
+                    definition = stage.Definition;
+                }
+            }
             if (definition == null)
             {
                 reason = "切换技动作引用缺失";
                 return false;
             }
-            if (!TryResolveConfiguredAction(definition, out var phase, out reason, new CharacterAnimationPreparation(true, 1)))
-                return false;
-            if (phase.Timeline.WaitsForPhaseChange)
+            var phase = stage?.Phase;
+            if (phase == null && !TryResolveConfiguredAction(definition, out phase, out reason,
+                new CharacterAnimationPreparation(true, 1, useAuthoredLogic: true))) return false;
+            if (!ValidatePrepared(phase, out reason)) return false;
+            // 普通事件招式在冻结动画时已校验释放与收尾；它也会关闭定时节点。
+            bool standaloneRelease = phase.Timeline.EventDriven
+                ? !phase.Loop
+                : phase.Timeline.HasReleaseNode && !phase.Timeline.WaitsForPhaseChange;
+            if (definition.executor != null || !standaloneRelease)
             {
                 reason = "切换技应使用可正常释放的单段动作";
                 return false;
@@ -97,7 +119,7 @@ namespace Ossastra.Characters
             if (!admission.CanPrepareSwitchAttack(request, definition.staminaCost, out reason)) return false;
             var marker = string.IsNullOrWhiteSpace(definition.postureRecoveryEvent)
                 ? owner.PostureBasicRecoveryEvent : definition.postureRecoveryEvent;
-            prepared = new PreparedSwitchAttack(request, phase, definition.staminaCost, marker);
+            prepared = new PreparedSwitchAttack(request, phase, definition, stage, marker);
             return true;
         }
 
@@ -110,7 +132,9 @@ namespace Ossastra.Characters
             {
                 // 准入已复核。入场若失效，不启动动作或扣费。
                 if (!enter()) return Guid.Empty;
-                accepted = runtime.Request(prepared.Phase.Timeline, "switch-link", owner.StateAuthority, owner.IsPaused);
+                var authoredStop = prepared.Definition.hitStop;
+                var hitStop = owner.StateVitals?.CaptureHitStop(authoredStop, prepared.Phase.Timeline.EventDriven) ?? authoredStop;
+                accepted = runtime.Request(prepared.Phase.Timeline, "switch-link", owner.StateAuthority, owner.IsPaused, hitStop);
                 if (!accepted.Accepted)
                     throw new InvalidOperationException("Switch attack readiness changed during grounded placement.");
                 return accepted.Fact.ActionId;
@@ -132,6 +156,9 @@ namespace Ossastra.Characters
             ApplySwitchFacing(direction);
             BindPostureRecovery(switchAttackId, prepared.Phase, prepared.RecoveryMarker);
             ((ICharacterConfiguredAnimation)owner.StatePresentation).CapturePhase(switchAttackId, prepared.Phase);
+            if (prepared.Stage != null) owner.StateMainAction.Accept(switchAttackId, prepared.Stage, direction);
+            impactRun = ActionImpactRun.Accept(owner, prepared.Definition, prepared.Definition.effects, switchAttackId,
+                direction, $"{owner.StateEquipment?.State?.RightInstanceId}/换入", prepared.Stage?.Stage.DashDistance > 0f);
             ObserveFact(accepted.Fact);
             owner.StateOrienter.FaceAttackDirection();
             return true;

@@ -18,11 +18,16 @@ namespace Ossastra.Characters
         internal readonly uint IncomingRevision, OutgoingRevision;
         internal readonly Vector3 OutgoingPosition;
         internal readonly Collider Support;
+        internal readonly float Offset;
+        internal readonly bool Deploy, DeathTransfer;
         internal Vector3 Position { get; }
 
         internal SideViewSwitchPlacement(CharacterMovement incoming, CharacterMovement outgoing,
-            Vector3 position, Collider support)
+            Vector3 position, Collider support, float offset, bool deploy, bool deathTransfer)
         {
+            Offset = offset;
+            Deploy = deploy;
+            DeathTransfer = deathTransfer;
             Incoming = incoming;
             Outgoing = outgoing;
             IncomingRevision = incoming.ContactRevision;
@@ -35,7 +40,7 @@ namespace Ossastra.Characters
 
     [DisallowMultipleComponent]
     [RequireComponent(typeof(CharacterController))]
-    public sealed class CharacterMovement : MonoBehaviour, ICharacterMovement
+    public sealed partial class CharacterMovement : MonoBehaviour, ICharacterMovement
     {
         [SerializeField, Min(.01f)] private float speed = 3;
         [SerializeField, Min(.01f)] private float groundStick = 2;
@@ -113,6 +118,7 @@ namespace Ossastra.Characters
         {
             if (dataBus == null) throw new ArgumentNullException(nameof(dataBus));
             this.dataBus = dataBus;
+            root = GetComponent<CharacterRoot>();
             body = GetComponent<CharacterController>();
             sideDepth = transform.position.z;
             ResetSideViewPose();
@@ -163,14 +169,20 @@ namespace Ossastra.Characters
         private SideViewLedgeProbe SwitchGroundProbe => switchGroundProbe ??
             (switchGroundProbe = new SideViewLedgeProbe(body, IsSwitchSupport, IsSwitchObstacle));
 
+        private SideViewLedgeProbe deploymentTerrain;
+        private bool IsDeploymentTerrain(Collider obstacle) => IsSwitchObstacle(obstacle) &&
+            obstacle.GetComponentInParent<Ossastra.Combat.CombatVitals>() == null;
+
         internal bool HasStableSwitchGround => IsSideView && isActiveAndEnabled && body != null && body.enabled &&
             Grounded && IsSwitchSupport(stepSupport);
 
         // 查询阶段保留双方原位。只在交接点及小范围内找连续地面和可容纳入场者的净空。
-        internal bool TryPrepareSwitchPlacement(CharacterMovement outgoing, out SideViewSwitchPlacement placement)
+        internal bool TryPrepareSwitchPlacement(CharacterMovement outgoing, out SideViewSwitchPlacement placement,
+            float horizontalOffset = 0f, bool deploy = false, bool deathTransfer = false)
         {
             placement = default;
-            if (outgoing == null || outgoing == this || !HasStableSwitchGround || !outgoing.HasStableSwitchGround ||
+            if (outgoing == null || outgoing == this || (!deploy && !HasStableSwitchGround) ||
+                (!deathTransfer && !outgoing.HasStableSwitchGround) ||
                 gameObject.scene != outgoing.gameObject.scene || Mathf.Abs(sideDepth - outgoing.sideDepth) > .005f ||
                 partyContacts?.IsPeer(body, outgoing.body) != true) return false;
 
@@ -181,6 +193,8 @@ namespace Ossastra.Characters
                 Mathf.Abs(seat.y - anchor.y) > outgoing.SwitchGroundProbe.GroundContactTolerance) return false;
             anchor.z = sideDepth;
             anchor.y += outgoing.SwitchGroundProbe.FootOffset - probe.FootOffset;
+            if (horizontalOffset != 0f)
+                return TryPrepareDeploymentBehind(outgoing, anchor, horizontalOffset, out placement);
             Vector3 position = default;
             Collider support = null;
             bool found = SideViewSwitchPath.TryFindPlacementOffset(Mathf.Min(.08f, probe.BodyWidth * .2f), .02f,
@@ -191,26 +205,86 @@ namespace Ossastra.Characters
                     return probe.TrySwitchGround(anchor + Vector3.right * offset, .11f, 0f, out position, out support);
                 }, out _);
             if (!found) return false;
-            placement = new SideViewSwitchPlacement(this, outgoing, position, support);
+            placement = new SideViewSwitchPlacement(this, outgoing, position, support, horizontalOffset, deploy, deathTransfer);
             return true;
+        }
+
+        private bool TryPrepareDeploymentBehind(CharacterMovement outgoing, Vector3 anchor, float distance,
+            out SideViewSwitchPlacement placement)
+        {
+            // 出场是显现。路径必须是连续可站立的地形，途中角色只占据其本身的落点。
+            var terrain = deploymentTerrain ?? (deploymentTerrain =
+                new SideViewLedgeProbe(body, IsSwitchSupport, IsDeploymentTerrain));
+            float minimum = (outgoing.SwitchGroundProbe.BodyWidth + terrain.BodyWidth) * .5f;
+            float step = Mathf.Clamp(terrain.BodyWidth * .1f, .02f, .045f);
+            float edgeMargin = Mathf.Sign(distance) * terrain.BodyWidth * .15f;
+            Vector3 previous = anchor;
+            Vector3 best = default;
+            Collider bestSupport = null;
+            SideViewSwitchPath.ReachableDistance(distance, step, offset =>
+            {
+                var sample = previous;
+                sample.x = anchor.x + offset;
+                if (!terrain.TrySwitchGround(sample, .09f, edgeMargin, out var seat, out _) ||
+                    !SideViewSwitchPath.KeepsSupport(seat.x - previous.x, seat.y - previous.y,
+                        terrain.GroundSlope, terrain.GroundContactTolerance) || !terrain.ClearPath(previous, seat))
+                    return false;
+                previous = seat;
+                if (Mathf.Abs(offset) >= minimum &&
+                    SwitchGroundProbe.TrySwitchGround(seat, .09f, edgeMargin, out var valid, out var support))
+                { best = valid; bestSupport = support; }
+                return true;
+            });
+            placement = bestSupport == null ? default :
+                new SideViewSwitchPlacement(this, outgoing, best, bestSupport, distance, true, false);
+            return bestSupport != null;
         }
 
         // 执行取消本身不影响地面身份。传送前复核空间与支撑，传送后重建接触和插值历史。
         internal bool TryCommitSwitchPlacement(in SideViewSwitchPlacement placement)
         {
-            var outgoing = placement.Outgoing;
-            if (placement.Incoming != this || outgoing == null ||
-                ContactRevision != placement.IncomingRevision || outgoing.ContactRevision != placement.OutgoingRevision ||
-                (outgoing.transform.position - placement.OutgoingPosition).sqrMagnitude > .000001f ||
-                !TryPrepareSwitchPlacement(outgoing, out var current) || current.Support != placement.Support ||
-                (current.Position - placement.Position).sqrMagnitude > .000001f) return false;
+            if (!PlacementStillValid(placement)) return false;
+            ApplyPlacement(placement);
+            return true;
+        }
 
-            Teleport(current.Position);
+        // 主控死亡处若在半空，回查收起者原位的支撑；不能把存活者派到无支撑处。
+        internal bool TryDeployOnStoredGround()
+        {
+            if (!IsSideView || body == null || !SwitchGroundProbe.TrySwitchGround(transform.position, .11f, 0f,
+                out var position, out var support)) return false;
+            ApplyPlacement(new SideViewSwitchPlacement(this, this, position, support, 0f, true, true));
+            return true;
+        }
+
+        internal static bool TryExchangeGroundPositions(CharacterMovement first, CharacterMovement second)
+        {
+            if (!first.TryPrepareSwitchPlacement(second, out var a) ||
+                !second.TryPrepareSwitchPlacement(first, out var b) ||
+                !first.PlacementStillValid(a) || !second.PlacementStillValid(b)) return false;
+            // 同一主线程内完成两处重定位，双方都通过支撑和净空检查才提交。
+            first.ApplyPlacement(a);
+            second.ApplyPlacement(b);
+            return true;
+        }
+
+        private bool PlacementStillValid(in SideViewSwitchPlacement placement)
+        {
+            var outgoing = placement.Outgoing;
+            return placement.Incoming == this && outgoing != null &&
+                ContactRevision == placement.IncomingRevision && outgoing.ContactRevision == placement.OutgoingRevision &&
+                (outgoing.transform.position - placement.OutgoingPosition).sqrMagnitude <= .000001f &&
+                TryPrepareSwitchPlacement(outgoing, out var current, placement.Offset, placement.Deploy, placement.DeathTransfer) &&
+                current.Support == placement.Support && (current.Position - placement.Position).sqrMagnitude <= .000001f;
+        }
+
+        private void ApplyPlacement(in SideViewSwitchPlacement placement)
+        {
+            Teleport(placement.Position);
             partyContacts?.Prepare(body);
             Physics.SyncTransforms();
-            stepSupport = current.Support;
+            stepSupport = placement.Support;
             Grounded = hasEstablishedSupport = true;
-            return true;
         }
 
         internal float PrepareSwitchRetreat(int facing, float widthMultiplier)
@@ -297,7 +371,10 @@ namespace Ossastra.Characters
             else
             {
                 float speedScale = useWalkSpeed ? profile.walkSpeedRatio : 1f;
-                horizontal = ResolveVelocity(allowed, profile.runSpeed * speedScale);
+                horizontal = ResolveVelocity(allowed, profile.runSpeed * (SprintRequested ? 1f : speedScale));
+                if (footstepAllowed && !traversalMotion.X.HasValue)
+                    horizontal.x = StepRunSpeed(horizontal.x, profile, delta);
+                else ResetRunSpeed();
                 horizontal.y = horizontal.z = 0f;
                 if (traversalMotion.X.HasValue) horizontal.x = traversalMotion.X.Value;
             }
@@ -317,6 +394,7 @@ namespace Ossastra.Characters
                 VerticalSpeed = stayingGrounded ? -groundStick
                     : Mathf.Max(-profile.fallSpeed, VerticalSpeed - acceleration * delta);
                 if (traversalMotion.Y.HasValue) VerticalSpeed = traversalMotion.Y.Value;
+                else if (Gliding) VerticalSpeed = Mathf.Max(VerticalSpeed, -profile.fallSpeed * profile.mobility.glideFallRatio);
             }
             float downBeforeContact = Mathf.Max(0f, -VerticalSpeed);
             float physicalVertical = VerticalSpeed + effectStep.y / delta;
@@ -359,9 +437,16 @@ namespace Ossastra.Characters
                 Impact.Observe((horizontal + Vector3.up * physicalVertical) * delta, transform.position - before, Grounded);
             movingSupport = Grounded && stepSupport != null ? stepSupport.GetComponentInParent<SideViewMovingSupport>() : null;
             if (movingSupport != null) lastMovingSupportPosition = movingSupport.transform.position;
+            if (sprintMomentum && (LastEnvironmentSideBlocked || (LastCollision & CollisionFlags.Sides) != 0) &&
+                Mathf.Abs(Velocity.x) + .02f < Mathf.Abs(runVelocity))
+            {
+                wallImpactSpeed = runVelocity;
+                runVelocity = Velocity.x;
+            }
+            else wallImpactSpeed = 0f;
             previousPose = before;
             latestPose = transform.position;
-            IsWalking = Grounded && useWalkSpeed && Mathf.Abs(latestPose.x - before.x - supportDisplacement.x) > .001f;
+            IsWalking = Grounded && useWalkSpeed && !sprintMomentum && Mathf.Abs(latestPose.x - before.x - supportDisplacement.x) > .001f;
             bool launched = jumpAccepted && !hitHead && latestPose.y > before.y + supportDisplacement.y + .001f;
             float landingSpeed = !traversalMotion.ConstrainedPose && !groundedBefore && Grounded && hasEstablishedSupport ? downBeforeContact : 0f;
             hasEstablishedSupport |= Grounded;
@@ -530,7 +615,7 @@ namespace Ossastra.Characters
         private bool IsEnvironmentContact(Collider candidate)
             => candidate != null && candidate != body && partyContacts?.IsPeer(body, candidate) != true &&
                 !Physics.GetIgnoreLayerCollision(gameObject.layer, candidate.gameObject.layer) &&
-                !Physics.GetIgnoreCollision(body, candidate);
+                (!body.enabled || !Physics.GetIgnoreCollision(body, candidate));
 
         private bool IsTraversalObstacle(Collider candidate)
             => IsEnvironmentContact(candidate) && !(candidate is CharacterController) &&
@@ -549,6 +634,7 @@ namespace Ossastra.Characters
         /// <summary>只清运动事实，不Move、不改坐标；死亡/禁用路径也必须形成真实退出边沿。</summary>
         public void Stop()
         {
+            CancelOptionalMotion();
             Impact?.ResetState();
             ClearMovementFacts();
             VerticalSpeed = 0;

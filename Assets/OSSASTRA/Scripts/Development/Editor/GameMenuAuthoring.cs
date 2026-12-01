@@ -24,7 +24,7 @@ namespace Ossastra.Development
         public const string Folder = "Assets/OSSASTRA/SideView/GameMenu";
         public const string PrefabPath = Folder + "/GameMenu.prefab";
         public const string ThemePath = Folder + "/ReferenceTheme.asset";
-        private static readonly string[] PageNames = { "Record", "Skills", "Equipment", "Relics", "Collection", "Information", "Map" };
+        private static readonly string[] PageNames = { "Record", "Skills", "Equipment", "Relics", "Collection", "Information", "Map", "Debug" };
 
         [MenuItem("OSSASTRA/横版/七页菜单/装配当前正式场")]
         public static void Install()
@@ -52,6 +52,7 @@ namespace Ossastra.Development
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
             if (prefab == null) prefab = CreatePrefab(theme);
             if (prefab == null) throw new InvalidOperationException("菜单预制体未保存。");
+            UpgradePageRoots(prefab);
 
             var roots = GetSceneItems<GameMenuRoot>(scene).ToArray();
             if (roots.Length > 1) throw new InvalidOperationException("正式场已经有多个菜单，需先核对归属。");
@@ -69,6 +70,33 @@ namespace Ossastra.Development
                 EditorSceneManager.MarkSceneDirty(scene);
             }
             return adapter;
+        }
+
+        // 正式菜单预制体随本机资源保留，给已有的七页壳追加新页并保留原节点的引用。
+        private static void UpgradePageRoots(GameObject prefab)
+        {
+            var assetMenu = prefab.GetComponent<GameMenuRoot>();
+            if (assetMenu == null) throw new InvalidOperationException("菜单预制体缺少 GameMenuRoot。");
+            if (new SerializedObject(assetMenu).FindProperty("pageRoots").arraySize == PageNames.Length) return;
+            var contents = PrefabUtility.LoadPrefabContents(PrefabPath);
+            try
+            {
+                var fields = new SerializedObject(contents.GetComponent<GameMenuRoot>());
+                var pages = fields.FindProperty("pageRoots");
+                if (pages.arraySize != PageNames.Length - 1)
+                    throw new InvalidOperationException("菜单页登记数量异常，请核对原预制体。");
+                var map = pages.GetArrayElementAtIndex(pages.arraySize - 1).objectReferenceValue as RectTransform;
+                if (map == null || map.name != "Map" || map.parent == null || map.parent.Find("Debug") != null)
+                    throw new InvalidOperationException("现有地图页或调试页层级异常。");
+                var page = Add(PageNames[pages.arraySize], map.parent);
+                Stretch(page);
+                pages.arraySize = PageNames.Length;
+                pages.GetArrayElementAtIndex(pages.arraySize - 1).objectReferenceValue = page;
+                fields.ApplyModifiedPropertiesWithoutUndo();
+                PrefabUtility.SaveAsPrefabAsset(contents, PrefabPath, out bool saved);
+                if (!saved) throw new InvalidOperationException("新增调试页未保存。");
+            }
+            finally { PrefabUtility.UnloadPrefabContents(contents); }
         }
 
         private static GameMenuTheme RebuildReferenceTheme()
@@ -184,3 +212,4 @@ namespace Ossastra.Development
         }
     }
 }
+

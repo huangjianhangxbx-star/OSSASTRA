@@ -13,6 +13,10 @@ namespace Ossastra.Characters
   [Header("移动 / 键盘与手柄方向")]
   [Tooltip("读取二维移动向量；可配置2D Vector组合或手柄左摇杆。")]
   public InputAction move=new InputAction("Move",InputActionType.Value);
+  [Header("高速跑步（按住）")]
+  public InputAction sprint = new InputAction("Sprint", InputActionType.Button);
+  [Header("钩锁拉近（按住）")]
+  public InputAction grapple = new InputAction("Grapple", InputActionType.Button);
   [Header("横版键盘慢走切换")]
   public InputAction walkToggle=new InputAction("WalkToggle",InputActionType.Button);
   [Header("鼠标位置 / 屏幕坐标")]
@@ -86,6 +90,7 @@ namespace Ossastra.Characters
   // 只枚举作者配置；用于按设备识别已消费的组合键，不启用这些共享SO Action。
   public IEnumerable<InputAction> ConfiguredActions()
   {
+   yield return sprint; yield return grapple;
    yield return move; yield return walkToggle; yield return pointer; yield return aim; yield return rightHand; yield return leftHand;
    yield return dodge; yield return jump; yield return skillOne; yield return skillTwo; yield return skillThree;
    yield return interact; yield return partnerInteract; yield return heal; yield return switchCharacter; yield return inventory;

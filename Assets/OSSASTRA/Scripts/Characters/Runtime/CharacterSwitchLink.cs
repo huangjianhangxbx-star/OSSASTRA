@@ -13,7 +13,12 @@ namespace Ossastra.Characters
     [DisallowMultipleComponent, RequireComponent(typeof(CharacterControlCoordinator))]
     public sealed class CharacterSwitchLink : MonoBehaviour
     {
-        public enum SwitchAttackMode { Action, None }
+        public enum SwitchAttackMode
+        {
+            [InspectorName("指定换入招式")] Action,
+            [InspectorName("仅交接")] None,
+            [InspectorName("当前主手普攻首段")] CurrentMainAttack
+        }
 
         [Serializable]
         private sealed class SwitchAttackSlot
@@ -124,14 +129,14 @@ namespace Ossastra.Characters
             if (!isActiveAndEnabled) return;
             if (scaledDelta > 0) combatTime += scaledDelta;
             var current = control.Current;
-            if (!CanAct(current) || !control.CanManuallySwitch)
+            if (!CanKeepOpportunity(current) || !control.CanManuallySwitch)
                 Interrupt();
         }
 
         private void RecordRelease(CharacterRoot actor, SwitchLinkIdentity accepted, Guid id, SwitchLinkReleaseSource source)
         {
             // 这一回调可发生在原 Runtime 遍历里。只更新窗口，不写控制或位置。
-            if (actor != control.Current || !CanAct(actor) || !control.CanManuallySwitch) return;
+            if (actor != control.Current || !CanKeepOpportunity(actor) || !control.CanManuallySwitch) return;
             window.ObserveRelease(accepted, IdentityOf(actor), id, source, combatTime);
         }
 
@@ -148,7 +153,7 @@ namespace Ossastra.Characters
 
         public bool CanShowReady()
         {
-            if (!isActiveAndEnabled || !control.CanManuallySwitch || !control.TryGetNext(out var next))
+            if (!isActiveAndEnabled || !control.CanManuallySwitch || control.Current?.ActionActive != true || !control.TryGetNext(out var next))
                 return false;
             return TryPrepare(next, out _, out _, prepareRetreat: false);
         }
@@ -162,7 +167,12 @@ namespace Ossastra.Characters
                 return false;
             }
 
-            bool Enter() => incoming.StateMovement.TryCommitSwitchPlacement(exchange.Placement);
+            bool Enter()
+            {
+                if (!incoming.StateMovement.TryCommitSwitchPlacement(exchange.Placement)) return false;
+                if (!incoming.IsWorldPresent) incoming.SetWorldPresent(true);
+                return true;
+            }
             void HandOver()
             {
                 // 同一个战斗时间内，准备对象对应唯一机会。普通切换的清理路径不介入这次消费。
@@ -171,7 +181,8 @@ namespace Ossastra.Characters
                 handoverFrame = Time.frameCount;
                 control.CommitLinkedSwitch(exchange.Outgoing, incoming);
                 exchange.Outgoing.StateArbitrator.Combat.ExitForSwitch();
-                exchange.Outgoing.StateArbitrator.Movement.BeginSwitchRetreat(exchange.Retreat,
+                if (control.IsPossessing) exchange.Outgoing.SetWorldPresent(false);
+                else exchange.Outgoing.StateArbitrator.Movement.BeginSwitchRetreat(exchange.Retreat,
                     Finite(retreatSeconds, .2f, .01f));
             }
 
@@ -219,7 +230,9 @@ namespace Ossastra.Characters
                 reason = status.ToString();
                 return false;
             }
-            if (!StableGround(outgoing) || !StableGround(incoming) ||
+            bool deploying = control.IsPossessing && !incoming.IsWorldPresent;
+            if (!outgoing.ActionActive || !StableGround(outgoing) ||
+                !(deploying ? CanAct(incoming) : StableGround(incoming)) ||
                 !outgoing.StateArbitrator.Combat.CanYieldForSwitch(opportunity.ExecutionId) ||
                 !incoming.StateArbitrator.Combat.CanYieldForSwitch(Guid.Empty))
             {
@@ -237,21 +250,28 @@ namespace Ossastra.Characters
                 }
                 slot = candidate;
             }
-            if (slot == null || (slot.mode != SwitchAttackMode.Action && slot.mode != SwitchAttackMode.None))
+            if (slot != null && !Enum.IsDefined(typeof(SwitchAttackMode), slot.mode))
             {
                 reason = "切换技槽缺失或模式无效";
                 return false;
             }
-            bool hasAttack = slot.mode == SwitchAttackMode.Action;
+            bool hasAttack = slot?.mode != SwitchAttackMode.None;
+            var action = slot?.action;
+            bool currentBasic = slot == null || slot.mode == SwitchAttackMode.CurrentMainAttack || (hasAttack && action == null);
+            if (currentBasic)
+            {
+                var library = incoming.StateActionLibrary;
+                action = library != null && library.Length > 0 ? library[0] : null;
+            }
             CharacterCombatStateMachine.PreparedSwitchAttack attack = default;
-            if (hasAttack && !incoming.StateArbitrator.Combat.TryPrepareSwitchAttack(slot.action, out attack, out reason))
+            if (hasAttack && !incoming.StateArbitrator.Combat.TryPrepareSwitchAttack(action, currentBasic, out attack, out reason))
                 return false;
-            if (!incoming.StateMovement.TryPrepareSwitchPlacement(outgoing.StateMovement, out var placement))
+            if (!incoming.StateMovement.TryPrepareSwitchPlacement(outgoing.StateMovement, out var placement, deploy: deploying))
             {
                 reason = "入场空间或地面支撑不足";
                 return false;
             }
-            if (!CombatSight.IsClear(outgoing.transform, incoming.transform, .5f))
+            if (!deploying && !CombatSight.IsClear(outgoing.transform, incoming.transform, .5f))
             {
                 reason = "两名角色之间有实体阻挡";
                 return false;
@@ -259,7 +279,7 @@ namespace Ossastra.Characters
             var orientation = outgoing.StateOrientation;
             float facing = outgoing.ActionActive ? orientation.PresentationDirection.x : orientation.VisualFacingX;
             int side = (Mathf.Abs(facing) > .01f ? facing : orientation.VisualFacingX) < 0 ? -1 : 1;
-            var retreat = prepareRetreat
+            var retreat = prepareRetreat && !deploying
                 ? outgoing.StateMovement.PrepareSwitchRetreat(side, Finite(retreatBodyWidths, DefaultRetreatBodyWidths, 0)) : 0f;
             exchange = new Exchange(outgoing, incoming, identity, opportunity, placement, attack,
                 Vector3.right * side, retreat, hasAttack);
@@ -269,6 +289,12 @@ namespace Ossastra.Characters
 
         private static SwitchLinkIdentity IdentityOf(CharacterRoot actor)
             => new SwitchLinkIdentity(actor.ActorId, actor.LifeGeneration, actor.ActionControlRevision);
+
+        // 攻击者自己的命中停顿暂缓换入资格，但不丢掉这次真实释放已经打开的机会。
+        private static bool CanKeepOpportunity(CharacterRoot actor)
+            => CanAct(actor) || (actor != null && actor.IsAlive && actor.IsWorldPresent && actor.isActiveAndEnabled &&
+                !actor.IsSimulationSuspended && actor.IsLocalHitStop && !actor.Vitals.IsHitReacting &&
+                actor.DataBus != null && actor.Vitals.HasStopFor(actor.DataBus.ActionId));
 
         private static bool CanAct(CharacterRoot actor)
             => actor != null && actor.CanSimulateIntent && actor.Vitals?.IsHitReacting != true;

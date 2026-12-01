@@ -110,6 +110,56 @@ MonoBehaviour:
       m_Action: Movement
       m_Flags: 0
     m_Flags: 0
+  sprint:
+    m_Name: Sprint
+    m_Type: 1
+    m_ExpectedControlType: 
+    m_Id: 553b6e64-5a6b-4381-9b11-478012c5c878
+    m_Processors: 
+    m_Interactions: 
+    m_SingletonActionBindings:
+    - m_Name: 
+      m_Id: a57e9891-a25d-40c5-933c-345d5cb666c7
+      m_Path: <Keyboard>/leftCtrl
+      m_Interactions: 
+      m_Processors: 
+      m_Groups: 
+      m_Action: Sprint
+      m_Flags: 0
+    - m_Name: 
+      m_Id: 12a01f84-c65d-4125-8662-f63b96885687
+      m_Path: <Gamepad>/leftStickPress
+      m_Interactions: 
+      m_Processors: 
+      m_Groups: 
+      m_Action: Sprint
+      m_Flags: 0
+    m_Flags: 0
+  grapple:
+    m_Name: Grapple
+    m_Type: 1
+    m_ExpectedControlType: 
+    m_Id: e58bd65c-e771-475e-b383-f543ae4aab51
+    m_Processors: 
+    m_Interactions: 
+    m_SingletonActionBindings:
+    - m_Name: 
+      m_Id: e9208697-7d73-420f-8fb8-ee598883c4cc
+      m_Path: <Keyboard>/g
+      m_Interactions: 
+      m_Processors: 
+      m_Groups: 
+      m_Action: Grapple
+      m_Flags: 0
+    - m_Name: 
+      m_Id: 6c5e017f-71f3-47d1-9381-9d2694caad16
+      m_Path: <Gamepad>/rightStickPress
+      m_Interactions: 
+      m_Processors: 
+      m_Groups: 
+      m_Action: Grapple
+      m_Flags: 0
+    m_Flags: 0
   walkToggle:
     m_Name: WalkToggle
     m_Type: 1

@@ -17,9 +17,12 @@ namespace Ossastra.Characters
         public readonly long GestureId;
         public readonly string Control;
         public readonly bool Held, Pressed, Released;
+        public readonly double PressedAt, ReleasedAt;
         public bool HasIdentity => GestureId != 0;
-        public CharacterInputButton(int deviceId, long gestureId, string control, bool held, bool pressed, bool released)
-        { DeviceId=deviceId; GestureId=gestureId; Control=control; Held=held; Pressed=pressed; Released=released; }
+        public CharacterInputButton(int deviceId, long gestureId, string control, bool held, bool pressed, bool released,
+            double pressedAt = -1, double releasedAt = -1)
+        { DeviceId=deviceId; GestureId=gestureId; Control=control; Held=held; Pressed=pressed; Released=released;
+          PressedAt=pressedAt; ReleasedAt=releasedAt; }
         public bool SameGesture(CharacterInputButton other)
             => HasIdentity && other.HasIdentity && DeviceId==other.DeviceId && GestureId==other.GestureId && Control==other.Control;
     }
@@ -35,6 +38,7 @@ namespace Ossastra.Characters
             private sealed class ButtonOwnership
             {
                 public bool eligible;
+                public double pressedAt, releasedAt;
                 public long gesture, lastConsumedPress;
                 public string control;
                 public InputControl initiatingControl;
@@ -81,7 +85,10 @@ namespace Ossastra.Characters
                             ownership.eligible=armed[source]&&!ui;
                             ownership.gesture=NextGesture(); ownership.control=c.control?.path;
                             ownership.initiatingControl=c.control;
+                            ownership.pressedAt=c.time;
+                            ownership.releasedAt=-1;
                         };
+                        copy.canceled += c => ownership.releasedAt = c.time;
                         if (source == orderedButton)
                         {
                             copy.performed += c => BeginOrderedGesture(ownership, c);
@@ -188,7 +195,7 @@ namespace Ossastra.Characters
             {
                 var a=Action(source); if(a==null)return default;
                 var held=Held(source);var b=buttons[source];
-                return new CharacterInputButton(Device.deviceId,b.gesture,b.control,held,b.eligible&&a.WasPressedThisFrame(),b.eligible&&a.WasReleasedThisFrame());
+                return new CharacterInputButton(Device.deviceId,b.gesture,b.control,held,b.eligible&&a.WasPressedThisFrame(),b.eligible&&a.WasReleasedThisFrame(),b.pressedAt,b.releasedAt);
             }
             public bool ConsumePress(InputAction source, CharacterInputButton button)
             {

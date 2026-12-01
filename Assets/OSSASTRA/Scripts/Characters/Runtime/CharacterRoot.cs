@@ -159,6 +159,49 @@ namespace Ossastra.Characters
         public string LastActionSource=>stateArbitrator?.Combat?.LastActionSource??"none";
         public bool IsPaused => applicationPaused;
         public bool ActionActive => DataBus != null && DataBus.ActionActive;
+        public bool IsWorldPresent { get; private set; } = true;
+        private readonly System.Collections.Generic.HashSet<Renderer> storedRenderers = new System.Collections.Generic.HashSet<Renderer>();
+        private readonly System.Collections.Generic.HashSet<Collider> storedColliders = new System.Collections.Generic.HashSet<Collider>();
+        private readonly System.Collections.Generic.List<Renderer> presenceRenderers = new System.Collections.Generic.List<Renderer>();
+        private readonly System.Collections.Generic.List<Collider> presenceColliders = new System.Collections.Generic.List<Collider>();
+
+        internal void SetWorldPresent(bool present)
+        {
+            if (IsWorldPresent == present) return;
+            IsWorldPresent = present;
+            if (vitals != null) vitals.WorldPresent = present;
+            if (!present)
+            {
+                CancelAction("party-presence");
+                offhand?.CancelAll();
+                follow?.ResetIntent();
+                input?.ResetPlayerInput(true);
+                stateArbitrator?.Movement?.CancelSwitchRetreat();
+                movement?.CancelOptionalMotion();
+                movement?.Stop();
+                presentation?.SetPaused(true);
+                SuppressWorldComponents();
+                return;
+            }
+            foreach (var renderer in storedRenderers) if (renderer != null) renderer.forceRenderingOff = false;
+            foreach (var collider in storedColliders) if (collider != null && IsAlive) collider.enabled = true;
+            storedRenderers.Clear();
+            storedColliders.Clear();
+            Physics.SyncTransforms();
+            presentation?.SetPaused(IsSimulationSuspended || IsLocalHitStop);
+        }
+
+        private void SuppressWorldComponents()
+        {
+            // 衣橱和装备页能在收起期间更换子节点，连同新生成的渲染器一起隐藏。
+            GetComponentsInChildren(true, presenceRenderers);
+            foreach (var renderer in presenceRenderers)
+                if (!renderer.forceRenderingOff) { storedRenderers.Add(renderer); renderer.forceRenderingOff = true; }
+            GetComponentsInChildren(true, presenceColliders);
+            foreach (var collider in presenceColliders)
+                if (collider.enabled) { storedColliders.Add(collider); collider.enabled = false; }
+        }
+
         public bool IsAlive => lifeState==null || lifeState.IsAlive;
         public bool CanSimulateIntent => ready && !(vitals != null && vitals.InHitStop) && IsAlive && isActiveAndEnabled && focused && !IsPaused && (posture == null || !posture.IsStaggered) && (statusEffects==null||!statusEffects.BlocksIntent);
         public CombatVitals Vitals => vitals;
@@ -380,6 +423,7 @@ namespace Ossastra.Characters
         private void Update()
         {
             if(!ready)return;
+            if (!IsWorldPresent) { stateArbitrator.TickStored(Time.deltaTime); return; }
             // 场景先发布实际镜头姿态；本根缓存一次，输入映射与同帧换面使用同一观察基。
             viewSpace?.Tick();
             stateArbitrator.ManagedUpdate(Time.deltaTime);
@@ -389,7 +433,7 @@ namespace Ossastra.Characters
 
         // Spine在Update求骨骼；本根LateUpdate消费同帧挂点，Renderer稍后构建网格。
         // 此处仅推进装备表现，不执行第二次Move或结算。
-        private void LateUpdate(){if(ready){if(!IsLocalHitStop)(presentation as Ossastra.CharacterAnimation.CharacterAnimationController)?.FlushSignals();equipmentView?.TickPresentation();equipmentSpineView?.TickPresentation();transientItems?.TickPresentation();
+        private void LateUpdate(){if (!IsWorldPresent) { SuppressWorldComponents(); return; } if(ready){if(!IsLocalHitStop)(presentation as Ossastra.CharacterAnimation.CharacterAnimationController)?.FlushSignals();equipmentView?.TickPresentation();equipmentSpineView?.TickPresentation();transientItems?.TickPresentation();
             // 装备实例已由原表现端口完成，本帧显示深度才接收同一相机；不增加第二次Move/动画提交。
             foreach(var depth in visualDepth)depth.Prepare(viewCamera);
             lightingReceiver?.TickPresentation();}}

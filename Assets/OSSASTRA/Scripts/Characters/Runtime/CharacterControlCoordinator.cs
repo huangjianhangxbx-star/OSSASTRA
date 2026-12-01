@@ -36,10 +36,22 @@ namespace Ossastra.Characters
             switchIntent.SuppressUntilRelease();
         }
         private readonly AttackIntent switchIntent = new AttackIntent();
+        [SerializeField, InspectorName("切人长按时间（秒）"), Min(.05f)] private float holdSeconds = .30f;
+        private readonly List<CharacterInputButton> switchButtons = new List<CharacterInputButton>();
+        private CharacterInputButton heldSwitch;
+        private int heldGeneration, heldRevision, heldLife;
+        private double heldSince;
+        private bool longHandled, discardCapturedSwitch;
+        private static bool followTogether = true;
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetSession() => followTogether = true;
+        public bool CompanionFollows { get => followTogether; set => followTogether = value; }
+        public bool IsPossessing { get; private set; }
+        internal int PreserveCameraRevision { get; private set; } = -1;
         private CharacterInputHandler[] inputs;
         private CharacterSwitchLink switchLink;
         internal bool CanManuallySwitch => configured && isActiveAndEnabled && focused && !applicationPaused &&
-            inputCaptures.Count == 0 && inventoryCaptures.Count == 0;
+            inputCaptures.Count == 0 && inventoryCaptures.Count == 0 && Time.timeScale > 0f;
         public bool IsWorldInputCaptured => inputCaptures.Count > 0;
         public bool SwitchLinkReady => switchLink != null && switchLink.CanShowReady();
         internal bool BlocksSwitchLinkCompanion(CharacterRoot actor)
@@ -107,13 +119,65 @@ namespace Ossastra.Characters
             else if (Current != null && (!Current.isActiveAndEnabled || Current.DataBus == null)) Revoke("当前角色不可用");
             switchLink?.Advance(focused && !applicationPaused ? Time.deltaTime : 0);
             var input = Current != null ? Current.StateInput : null;
-            if (input != null && input.UsesPostureInputRouting)
+            if (!CanManuallySwitch || input == null)
             {
-                if (input.TryConsumePostureInput(PostureInputCommand.SwitchCharacter)) SwitchManually();
+                heldSwitch = default;
+                discardCapturedSwitch = true;
+                switchIntent.SuppressUntilRelease();
                 return;
             }
-            var held = switchAction != null && switchAction.enabled && switchAction.IsPressed();
-            if (switchIntent.Observe(held) && focused && !applicationPaused) SwitchManually();
+            if (discardCapturedSwitch)
+            {
+                discardCapturedSwitch = false;
+                // 暂停时系统仍可接收设备事件；丢弃捕获期间积压的整次手势。
+                if (input.UsesPostureInputRouting) input.TryConsumePostureInput(PostureInputCommand.SwitchCharacter);
+                return;
+            }
+            if (input.UsesPostureInputRouting) input.ReadSwitchButtons(switchButtons);
+            else
+            {
+                switchButtons.Clear();
+                bool held = switchAction.IsPressed();
+                bool pressed = switchIntent.Observe(held);
+                bool released = switchAction.WasReleasedThisFrame();
+                var device = switchAction.activeControl?.device;
+                if (pressed && device != null)
+                    switchButtons.Add(new CharacterInputButton(device.deviceId, Time.frameCount + 1L, "SwitchCharacter", held, true, released));
+                else if (heldSwitch.HasIdentity)
+                    switchButtons.Add(new CharacterInputButton(heldSwitch.DeviceId, heldSwitch.GestureId, heldSwitch.Control, held, false, released));
+            }
+            if (heldSwitch.HasIdentity && (ControlRevision != heldRevision || Current.LifeGeneration != heldLife ||
+                input.GestureGeneration != heldGeneration || InputSystem.GetDeviceById(heldSwitch.DeviceId) == null))
+            { heldSwitch = default; return; }
+
+            foreach (var button in switchButtons)
+            {
+                if (!heldSwitch.HasIdentity)
+                {
+                    if (!button.Pressed) continue;
+                    heldSwitch = button;
+                    heldSince = button.PressedAt >= 0 ? button.PressedAt : UnityEngine.InputSystem.LowLevel.InputState.currentTime;
+                    heldRevision = ControlRevision;
+                    heldLife = Current.LifeGeneration;
+                    heldGeneration = input.GestureGeneration;
+                    longHandled = false;
+                }
+                if (!heldSwitch.SameGesture(button)) continue;
+                double sampledAt = button.Released && button.ReleasedAt >= 0
+                    ? button.ReleasedAt : UnityEngine.InputSystem.LowLevel.InputState.currentTime;
+                if (!longHandled && sampledAt - heldSince >= Mathf.Max(.05f, holdSeconds))
+                {
+                    longHandled = true;
+                    TogglePresence();
+                }
+                if (button.Released)
+                {
+                    heldSwitch = default;
+                    if (!longHandled) SwitchManually();
+                }
+                return;
+            }
+            heldSwitch = default;
         }
 
         /// <summary>只有Current对应的输入源可消费玩家输入；切换当帧新源禁止采样。</summary>
@@ -130,7 +194,7 @@ namespace Ossastra.Characters
         public bool SwitchNext()
         {
             if (!CanManuallySwitch) return false;
-            if (TryGetNext(out var next)) { Select(next); return true; }
+            if (TryGetNext(out var next)) return SwitchOrdinary(next);
             Revoke("没有可控制角色");
             return false;
         }
@@ -142,7 +206,71 @@ namespace Ossastra.Characters
                 SwitchNext();
                 return;
             }
-            if (switchLink == null || !switchLink.TrySwitch(next)) Select(next);
+            if (Current.ActionActive && switchLink != null && switchLink.TrySwitch(next)) return;
+            SwitchOrdinary(next);
+        }
+
+        private bool SideViewPair(CharacterRoot next) => characters.Length == 2 && Current != null &&
+            next != null && Current != next && Current.StateMovement?.IsSideView == true && next.StateMovement?.IsSideView == true;
+
+        private bool Reject(string message) { Status = message; return false; }
+
+        private bool SwitchOrdinary(CharacterRoot next)
+        {
+            if (next == Current) return false;
+            if (!SideViewPair(next)) { Select(next); return true; }
+            if (!Current.CanSimulateIntent || !next.CanSimulateIntent) return Reject("角色当前不可交接");
+            if (!IsPossessing && !CompanionFollows) { Select(next); return true; }
+            if (!CanRelocate(Current) || !CanRelocate(next)) return Reject("角色动作或地面状态不允许换位");
+            var previous = Current;
+            if (IsPossessing)
+            {
+                if (!DeployAt(next, previous, 0f)) return Reject("附身交接位置无净空或支撑");
+                previous.SetWorldPresent(false);
+            }
+            else if (!CharacterMovement.TryExchangeGroundPositions(previous.StateMovement, next.StateMovement))
+                return Reject("两个落点无法安全交换");
+            Select(next);
+            PreserveCameraRevision = ControlSelectionRevision;
+            return true;
+        }
+
+        private static bool CanRelocate(CharacterRoot actor) => actor.CanSimulateIntent && actor.Vitals?.IsHitReacting != true &&
+            !actor.ActionActive && actor.StateArbitrator.Dodge.IsActive == false &&
+            (actor.StateAbilities as CharacterAbilities)?.IsBusy != true &&
+            actor.StateStatusEffects?.HasForcedMotion != true && actor.StateOffhand?.IsAccepting != true &&
+            actor.StateGuard?.IsGuarding != true &&
+            (!actor.IsWorldPresent || actor.StateMovement.HasStableSwitchGround &&
+             !actor.StateArbitrator.Movement.IsSwitchRetreatActive &&
+             actor.StateArbitrator.Movement.TraversalMode == SideViewTraversalMode.Grounded);
+
+        private static bool DeployAt(CharacterRoot entrant, CharacterRoot anchor, float offset, bool deathTransfer = false)
+        {
+            if (!entrant.StateMovement.TryPrepareSwitchPlacement(anchor.StateMovement, out var placement,
+                offset, deploy: true, deathTransfer: deathTransfer) || !entrant.StateMovement.TryCommitSwitchPlacement(placement))
+                return false;
+            entrant.SetWorldPresent(true);
+            entrant.StateOrientation.InitializeArrivalFacing(Vector3.right * anchor.StateOrientation.VisualFacingX);
+            return true;
+        }
+
+        private void TogglePresence()
+        {
+            if (!CanManuallySwitch || !TryGetNext(out var other) || !SideViewPair(other)) return;
+            if (!CanRelocate(Current) || !other.CanSimulateIntent ||
+                (!IsPossessing && !other.StateMovement.HasStableSwitchGround))
+            { Reject("当前地面或角色状态不允许收起或部署同伴"); return; }
+            if (IsPossessing)
+            {
+                float spacing = other.Follow != null ? other.Follow.StopDistance :
+                    Current.GetComponent<CharacterController>().radius * 4f;
+                float behind = -Mathf.Sign(Current.StateOrientation.VisualFacingX) * spacing;
+                if (!DeployAt(other, Current, behind)) { Reject("后方空间不足，无法部署"); return; }
+            }
+            else other.SetWorldPresent(false);
+            IsPossessing = !IsPossessing;
+            Status = IsPossessing ? "附身" : "同行";
+            switchLink?.Interrupt();
         }
 
         internal bool TryGetNext(out CharacterRoot next)
@@ -165,6 +293,7 @@ namespace Ossastra.Characters
             if (Current != outgoing || incoming == outgoing)
                 throw new InvalidOperationException("Control changed during a prepared switch link.");
             Select(incoming, linkedSwitch: true);
+            PreserveCameraRevision = ControlSelectionRevision;
         }
 
         /// <summary>场景重建后按稳定身份恢复实控，不把焦点状态误当作角色选择。</summary>
@@ -175,6 +304,7 @@ namespace Ossastra.Characters
             {
                 if (candidate == null || candidate.ActorId != actorId || !candidate.IsAlive ||
                     !candidate.isActiveAndEnabled || candidate.DataBus == null) continue;
+                if (Current != candidate && !candidate.IsWorldPresent) return SwitchOrdinary(candidate);
                 if (Current != candidate) Select(candidate);
                 return true;
             }
@@ -218,7 +348,19 @@ namespace Ossastra.Characters
             {
                 var candidate=characters[(index+step)%characters.Length];
                 if (candidate!=null && candidate.IsAlive && candidate.isActiveAndEnabled && candidate.DataBus!=null)
-                { Select(candidate,deathTransfer); return; }
+                {
+                    if (!candidate.IsWorldPresent)
+                    {
+                        if (Current == null || !DeployAt(candidate, Current, 0f, deathTransfer))
+                        {
+                            if (!candidate.StateMovement.TryDeployOnStoredGround()) continue;
+                            candidate.SetWorldPresent(true);
+                        }
+                        if (Current != null && Current != candidate && IsPossessing) Current.SetWorldPresent(false);
+                    }
+                    Select(candidate,deathTransfer);
+                    return;
+                }
             }
             Select(null,deathTransfer); Status="无可控制角色";
         }
@@ -229,11 +371,21 @@ namespace Ossastra.Characters
             if (!configured || !isActiveAndEnabled) return;
             foreach (var candidate in characters)
                 if (candidate!=null && candidate.IsAlive && candidate.isActiveAndEnabled && candidate.DataBus!=null)
-                { Select(candidate,true); return; }
+                {
+                    if (!candidate.IsWorldPresent)
+                    {
+                        if (!SwitchOrdinary(candidate)) continue;
+                    }
+                    else Select(candidate,true);
+                    return;
+                }
             Select(null,true); Status="无可控制角色";
         }
         private void OnDisable()
         {
+            heldSwitch = default;
+            foreach (var member in characters) if (member != null && !member.IsWorldPresent) member.SetWorldPresent(true);
+            IsPossessing = false;
             if (switchAction != null) switchAction.Disable();
             switchIntent.SuppressUntilRelease();
             // 未取得绑定所有权的失败实例不能清理其它协调者的快照或重武装状态。

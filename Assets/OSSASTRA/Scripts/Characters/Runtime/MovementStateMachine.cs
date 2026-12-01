@@ -27,7 +27,28 @@ namespace Ossastra.Characters
         public event Action<string, string> JumpInputObserved;
         internal bool TraversalBlocksAttack => traversal?.BlocksAttack == true;
 
-        private enum JumpLaunch { None, Ordinary, Wall }
+        private enum JumpLaunch { None, Ordinary, Wall, Glide, DoubleJump }
+        private bool extraJumpUsed, blockSprintUntilRelease;
+        private int mobilityLife;
+        private CharacterInputButton pendingHook, observedHook;
+
+        internal void OnMobilityOptionChanged(SideViewMobilityOption option)
+        {
+            var motor = owner?.StateMovement;
+            if (motor == null) return;
+            if (option == SideViewMobilityOption.AirJump) motor.Gliding = false;
+            if (option == SideViewMobilityOption.Grapple) { pendingHook = default; motor.EndHook(false); }
+            if (option == SideViewMobilityOption.Sprint || option == SideViewMobilityOption.WallRun)
+            {
+                motor.SetWallVisual(0);
+                if (option == SideViewMobilityOption.Sprint)
+                {
+                    motor.SprintRequested = false;
+                    motor.ResetRunSpeed();
+                    blockSprintUntilRelease = owner.DataBus?.Input.sprintHeld == true;
+                }
+            }
+        }
 
         private readonly OrdinaryJumpCycle jump = new OrdinaryJumpCycle();
         private SideViewTraversal traversal;
@@ -82,15 +103,23 @@ namespace Ossastra.Characters
             var profile = motor?.JumpProfile;
             // 普通地面和土狼跳优先。墙跳的能力和空间资格只从同一子状态取得。
             launch = profile == null ? JumpLaunch.None :
+                traversal?.Mode == SideViewTraversalMode.WallRun && traversal.CanKick(profile.traversal) ? JumpLaunch.Wall :
                 jump.CanLaunch(profile.ledgeGraceSteps) ? JumpLaunch.Ordinary :
                 traversal?.CanKick(profile.traversal) == true ? JumpLaunch.Wall : JumpLaunch.None;
+            if (launch == JumpLaunch.None && IsAirborne && !motor.Grounded && owner.HasPlayerInput &&
+                owner.CanSimulateIntent && !owner.DataBus.ActionActive && owner.StateStatusEffects?.HasForcedMotion != true)
+            {
+                var mode = (AirJumpMode)motor.Option(SideViewMobilityOption.AirJump);
+                if (mode == AirJumpMode.DoubleJump && !extraJumpUsed) launch = JumpLaunch.DoubleJump;
+                if (mode == AirJumpMode.Glide && !motor.Gliding) launch = JumpLaunch.Glide;
+            }
             reason = null;
             if (launch == JumpLaunch.None)
                 reason = "jump-no-support";
             else if (!owner.DataBus.AllowsMovement || !owner.DataBus.MoveReady ||
                 owner.DataBus.MotionOverride?.IsActive == true)
                 reason = "jump-motion-not-ready";
-            else if (!motor.Grounded && !motor.HasJumpHeadroom())
+            else if (launch != JumpLaunch.Glide && !motor.Grounded && !motor.HasJumpHeadroom())
                 reason = "jump-headroom";
             return reason == null;
         }
@@ -111,6 +140,11 @@ namespace Ossastra.Characters
                 owner.StateMover.Tick(CanMove(), elapsed);
                 return;
             }
+            if (mobilityLife != owner.LifeGeneration)
+            {
+                mobilityLife = owner.LifeGeneration;
+                extraJumpUsed = false;
+            }
             if (contactRevision != motor.ContactRevision)
             {
                 ResetJump();
@@ -119,6 +153,7 @@ namespace Ossastra.Characters
             if (elapsed <= 0f)
             {
                 CancelSwitchRetreat();
+                CancelOptionalInput(motor, owner.DataBus.Input);
                 accumulator = 0f;
                 motor.ResetSideViewPose();
                 InvalidateInput();
@@ -134,7 +169,16 @@ namespace Ossastra.Characters
                 retreatControlRevision != owner.ActionControlRevision || owner.StateArbitrator.Reaction.IsActive ||
                 owner.StateStatusEffects?.HasForcedMotion == true || owner.StateArbitrator.Dodge?.IsActive == true))
                 CancelSwitchRetreat();
+            if (controlRevision != owner.ActionControlRevision || inputGeneration != frame.jumpInputGeneration)
+                CancelOptionalInput(motor, frame);
             SampleJump(frame);
+            if (!frame.sprintHeld) blockSprintUntilRelease = false;
+            if (frame.grappleButton.Pressed && !observedHook.SameGesture(frame.grappleButton))
+            {
+                observedHook = frame.grappleButton;
+                pendingHook = observedHook;
+            }
+            if (!frame.grappleButton.Held) pendingHook = default;
             bool playerMovement = owner.HasPlayerInput && owner.EffectiveIntentKind == CharacterIntentKind.Player &&
                 frame.jumpInputAvailable && !frame.jumpRequestsBlocked;
             int side = frame.move.x > .25f ? 1 : frame.move.x < -.25f ? -1 : 0;
@@ -150,10 +194,18 @@ namespace Ossastra.Characters
             {
                 accumulator = Mathf.Max(0f, accumulator - step);
                 steps++;
-                if (owner.StateArbitrator.Reaction.TryStep(motor, step)) continue;
+                bool supportedBefore = motor.Grounded;
+                if (owner.StateArbitrator.Reaction.IsActive || owner.DataBus.ActionActive || IsSwitchRetreatActive)
+                    CancelOptionalInput(motor, frame);
+                if (owner.StateArbitrator.Reaction.TryStep(motor, step))
+                {
+                    if (!supportedBefore && motor.Grounded) extraJumpUsed = false;
+                    continue;
+                }
                 if (TryTickSideViewAbility(motor, profile, step))
                 {
                     CancelSwitchRetreat();
+                    if (!supportedBefore && motor.Grounded) extraJumpUsed = false;
                     continue;
                 }
                 if (TryTickSwitchRetreat(motor, profile, step)) continue;
@@ -163,8 +215,33 @@ namespace Ossastra.Characters
                     owner.DataBus.MotionOverride?.IsActive != true && owner.StateStatusEffects?.BlocksIntent != true &&
                     owner.StatePosture?.IsStaggered != true && owner.StateOffhand?.IsAccepting != true &&
                     (owner.StateAbilities as CharacterAbilities)?.OccupiesTraversal != true;
+                bool optional = canTraverse && playerMovement && owner.CanSimulateIntent &&
+                    owner.StateArbitrator.Dodge?.IsActive != true && owner.StateStatusEffects?.HasForcedMotion != true;
+                if (!optional || TraversalBlocksAttack) CancelOptionalInput(motor, frame);
+                motor.SprintRequested = optional && !TraversalBlocksAttack && !blockSprintUntilRelease && frame.sprintHeld &&
+                    motor.Option(SideViewMobilityOption.Sprint) != 0;
+                if (optional && !TraversalBlocksAttack && motor.Option(SideViewMobilityOption.Grapple) != 0)
+                {
+                    if (pendingHook.SameGesture(frame.grappleButton)) motor.BeginHook(frame);
+                    pendingHook = default;
+                    if (motor.PlanHook(frame, step, out var hookMotion))
+                    {
+                        jump.EnterExternalAirMotion();
+                        ClearPending();
+                        traversal?.Plan(false, step, profile);
+                        motor.SetWallVisual(0);
+                        var start = motor.transform.position;
+                        motor.TickSideView(true, step, JumpVerticalCommand.Gravity, 1f, false, hookMotion);
+                        motor.ObserveHook(start, hookMotion, step);
+                        jump.Observe(false, motor.Grounded, false, motor.VerticalSpeed > 0f, profile.headLockSteps);
+                        if (!supportedBefore && motor.Grounded) extraJumpUsed = false;
+                        continue;
+                    }
+                }
+                pendingHook = default;
                 traversal?.SampleContact(canTraverse, profile.traversal);
-                bool ordinaryJump = TryLaunch(profile) == JumpLaunch.Ordinary;
+                var launch = TryLaunch(profile);
+                bool ordinaryJump = launch == JumpLaunch.Ordinary || launch == JumpLaunch.DoubleJump;
                 bool wasHanging = TraversalBlocksAttack;
                 var motion = ordinaryJump ? default : traversal?.Plan(canTraverse, step, profile) ?? default;
                 if (!wasHanging && TraversalBlocksAttack)
@@ -178,11 +255,18 @@ namespace Ossastra.Characters
                 bool wasRising = jump.Phase == OrdinaryJumpPhase.Rising;
                 bool held = launchGesture.HasIdentity ? launchHeld : anyHeld;
                 float gravity = jump.GravityScale(step, held, profile.hangInitialGravity, profile.hangGravityRamp);
+                motor.SetWallVisual(traversal?.Mode == SideViewTraversalMode.WallRun ? traversal.WallSide : 0);
+                if (traversal?.OwnsAirState == true) motor.Gliding = false;
                 motor.TickSideView(canMove, step, command, gravity, ordinaryJump, motion);
                 traversal?.Observe(profile.traversal);
                 bool bumped = wasRising && (motor.LastCollision & CollisionFlags.Above) != 0;
                 jump.Observe(wasRising, motor.Grounded, bumped, motor.VerticalSpeed > 0f, profile.headLockSteps);
-                if (motor.Grounded) { launchGesture = default; launchHeld = false; }
+                if (motor.Grounded)
+                {
+                    launchGesture = default;
+                    launchHeld = motor.Gliding = false;
+                    if (!supportedBefore) extraJumpUsed = false;
+                }
                 if (pendingGesture.HasIdentity && (pendingTap || ++pendingAge > profile.queueSteps))
                     RejectPending(pendingRejection ?? "jump-buffer-expired");
             }
@@ -286,6 +370,12 @@ namespace Ossastra.Characters
             }
             bool accepted = owner.Actions.TryCommit(pendingRequest, 0f, () =>
             {
+                if (launch == JumpLaunch.Glide)
+                {
+                    owner.StateMovement.Gliding = true;
+                    return pendingRequest.RequestId;
+                }
+                if (launch == JumpLaunch.DoubleJump) extraJumpUsed = true;
                 if (launch == JumpLaunch.Wall)
                 {
                     jump.LaunchWall();
@@ -303,7 +393,7 @@ namespace Ossastra.Characters
                 return pendingRequest.RequestId;
             }, out var reason);
             JumpInputObserved?.Invoke(accepted ? "受理" : "拒绝",
-                accepted ? (launch == JumpLaunch.Wall ? "wall" : "ordinary") : reason);
+                accepted ? launch.ToString().ToLowerInvariant() : reason);
             // 当前准备就绪时只向账本提交一次。延迟资格仍由前置 gate 和缓冲步数控制。
             ClearPending();
             return accepted ? launch : JumpLaunch.None;
@@ -332,8 +422,17 @@ namespace Ossastra.Characters
             jump.CancelHold();
         }
 
+        private void CancelOptionalInput(CharacterMovement motor, CharacterInputFrame frame)
+        {
+            pendingHook = default;
+            if (frame.sprintHeld) blockSprintUntilRelease = true;
+            motor.CancelOptionalMotion();
+        }
+
         internal void ResetJump()
         {
+            pendingHook = default;
+            owner?.StateMovement?.CancelOptionalMotion();
             CancelSwitchRetreat();
             InvalidateInput();
             jump.Reset();

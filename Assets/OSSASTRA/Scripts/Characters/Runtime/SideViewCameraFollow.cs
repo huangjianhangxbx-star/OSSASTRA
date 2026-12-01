@@ -156,13 +156,14 @@ namespace Ossastra.Characters
 
             bool switched = current != followed;
             bool initial = followed == null;
+            bool preserve = switched && !initial && session.PreserveCameraRevision == session.ControlSelectionRevision;
             if (switched)
             {
                 followed = current;
                 motor = current.GetComponent<CharacterMovement>();
                 followedBody = current.GetComponent<CharacterController>();
                 velocity = Vector2.zero;
-                lookX = lookY = 0f;
+                if (!preserve) lookX = lookY = 0f;
                 switchRemaining = profile == null ? 0f : profile.switchBlendSeconds;
             }
             uint revision = motor == null ? 0 : motor.ContactRevision;
@@ -188,7 +189,7 @@ namespace Ossastra.Characters
             {
                 TargetCenter = new Vector2(Mathf.Clamp(anchor.x, minimumCenter.x, maximumCenter.x),
                     Mathf.Min(Mathf.Clamp(anchor.y + verticalOffset, minimumCenter.y, maximumCenter.y), highestSafeCenter));
-                center = switched || relocated || smoothTime <= 0f ? TargetCenter :
+                center = (switched && !preserve) || relocated || smoothTime <= 0f ? TargetCenter :
                     Vector2.SmoothDamp(center, TargetCenter, ref velocity, smoothTime);
             }
             else
@@ -207,7 +208,7 @@ namespace Ossastra.Characters
                 ReadViewportOffsets(anchor.z, out minOffset, out maxOffset);
                 TargetCenter = Confine(TargetCenter, minOffset, maxOffset);
                 TargetCenter = new Vector2(TargetCenter.x, Mathf.Min(TargetCenter.y, highestSafeCenter));
-                bool snap = initial || relocated || switched && Vector2.Distance(center, TargetCenter) > profile.switchSnapDistance;
+                bool snap = initial || relocated || switched && !preserve && Vector2.Distance(center, TargetCenter) > profile.switchSnapDistance;
                 if (snap)
                 {
                     center = TargetCenter;
@@ -225,6 +226,7 @@ namespace Ossastra.Characters
                     switchRemaining = Mathf.Max(0f, switchRemaining - elapsed);
                 }
             }
+            if (preserve) center = BasePosition;
             if (center.y > highestSafeCenter)
             {
                 center.y = highestSafeCenter;

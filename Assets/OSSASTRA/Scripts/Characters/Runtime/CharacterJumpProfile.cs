@@ -25,6 +25,7 @@ namespace Ossastra.Characters
         [Range(0f, 1f)] public float hangInitialGravity = .1f;
         [Min(0f)] public float hangGravityRamp = 5f;
         public SideViewTraversalSettings traversal = new SideViewTraversalSettings();
+        [InspectorName("可选移动能力")] public SideViewMobilitySettings mobility = new SideViewMobilitySettings();
     }
 
     [Serializable]

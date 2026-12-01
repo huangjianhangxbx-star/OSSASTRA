@@ -47,7 +47,7 @@ namespace Ossastra.Characters
         public bool TryGetFollowTarget(CharacterRoot follower, out CharacterRoot target)
         {
             target=null;
-            if (!IsAvailable || !coordinator.IsIntentSamplingAllowed || follower == null ||
+            if (!IsAvailable || !coordinator.CompanionFollows || !coordinator.IsIntentSamplingAllowed || follower == null || !follower.IsWorldPresent ||
                 coordinator.Current == null || follower==coordinator.Current) return false;
             foreach (var character in coordinator.Characters)
                 if (character==follower) { target=coordinator.Current; return true; }

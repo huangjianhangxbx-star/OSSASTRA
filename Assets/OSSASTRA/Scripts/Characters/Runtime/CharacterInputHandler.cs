@@ -39,7 +39,10 @@ namespace Ossastra.Characters
     {
         public Vector2 move, pointer, aimDirection;
         public PlayerInputSource moveSource, aimSource;
-        public bool walkRequested;
+        public bool walkRequested, sprintHeld;
+        public CharacterInputButton grappleButton;
+        public Vector2 grappleAim;
+        public bool grapplePointer;
         public bool weaponModePressed,attackHeld, dodgePressed, offhandHeld, offhandPressed, hasPointer, hasDirectionalAim, attackPointerBlocked;
         public int debugCommand;
         public bool skillOnePressed,skillTwoPressed,skillThreePressed,skillOneHeld,skillTwoHeld,skillThreeHeld;
@@ -189,6 +192,20 @@ namespace Ossastra.Characters
         private IEnumerable<InputAction> SamplingActions()
             => inputLayout==null?Actions():Actions().Concat(inputLayout.ConfiguredActions().Where(a=>a!=inputLayout.move&&a!=inputLayout.pointer&&a!=inputLayout.aim));
 
+        internal void ReadSwitchButtons(List<CharacterInputButton> destination)
+        {
+            destination.Clear();
+            if (!UsesPostureInputRouting || sampler == null || !HasPlayerInput || InventoryCaptured) return;
+            SynchronizeSampler();
+            foreach (var device in sampler.Devices)
+            {
+                var button = device.PosturePad != null
+                    ? device.PosturePad.ReadButton(PostureInputCommand.SwitchCharacter, true)
+                    : device.Button(inputLayout.switchCharacter);
+                if (button.HasIdentity) destination.Add(button);
+            }
+        }
+
         public bool TryConsumePostureInput(PostureInputCommand command, bool allowCapturedInteraction = false)
         {
             if (!UsesPostureInputRouting || sampler == null || !HasPlayerInput || !isActiveAndEnabled) return false;
@@ -248,6 +265,10 @@ namespace Ossastra.Characters
             bool held = false, dodge = false, offhand = false, offhandPressed = false;
             bool one = false, two = false, three = false, oneHeld = false, twoHeld = false, threeHeld = false, mode = false;
             bool attackPressed=false,attackReleased=false;
+            bool sprintHeld = false;
+            CharacterInputButton grapple = default;
+            bool grapplePointer = false;
+            Vector2 grappleAim = default;
             var leftButtons=new List<CharacterInputButton>();var oneButtons=new List<CharacterInputButton>();
             var twoButtons=new List<CharacterInputButton>();var threeButtons=new List<CharacterInputButton>();
             var jumpButtons = new List<CharacterInputButton>();
@@ -263,6 +284,17 @@ namespace Ossastra.Characters
                 if (d.Device is Keyboard && inputLayout?.walkToggle != null &&
                     d.ConsumePress(inputLayout.walkToggle, d.Button(inputLayout.walkToggle)) && !InventoryCaptured)
                     InputSources.ToggleKeyboardWalk();
+                if (inputLayout != null && acceptsNewPress)
+                {
+                    sprintHeld |= d.Held(inputLayout.sprint);
+                    var hook = d.Button(inputLayout.grapple);
+                    if (hook.Pressed || hook.Held && !grapple.HasIdentity)
+                    {
+                        grapple = hook;
+                        grapplePointer = !(d.Device is Gamepad);
+                        grappleAim = d.Vector(gamepadAimAction);
+                    }
+                }
                 var events=EventSystem.current;
                 var ui=events?.currentInputModule as UnityEngine.InputSystem.UI.InputSystemUIInputModule;
                 var navigation=events!=null&&events.sendNavigationEvents&&events.currentSelectedGameObject!=null&&events.currentSelectedGameObject.activeInHierarchy&&
@@ -350,6 +382,8 @@ namespace Ossastra.Characters
             var frame = new CharacterInputFrame { move = InputSources.Move, aimSource = InputSources.AimSource,
                 moveSource = InputSources.MoveDeviceId<0?PlayerInputSource.None:
                     candidates.Any(c => c.DeviceId == InputSources.MoveDeviceId && c.IsGamepad) ? PlayerInputSource.Gamepad : PlayerInputSource.KeyboardMouse,
+                sprintHeld = sprintHeld, grappleButton = grapple,
+                grapplePointer = grapplePointer, grappleAim = grappleAim,
                 attackHeld = held, offhandHeld = offhand, offhandPressed = offhandPressed, dodgePressed = dodge,
                 hasAttackEdges=true,attackPressed=attackPressed,attackReleased=attackReleased,
                 offhandButtons=leftButtons.ToArray(),skillOneButtons=oneButtons.ToArray(),skillTwoButtons=twoButtons.ToArray(),skillThreeButtons=threeButtons.ToArray(),
@@ -365,6 +399,13 @@ namespace Ossastra.Characters
                 frame.pointer = pointerDevice.ReadPointer();
                 frame.hasPointer = frame.aimSource == PlayerInputSource.KeyboardMouse && frame.pointer.x >= 0 && frame.pointer.x <= Screen.width &&
                     frame.pointer.y >= 0 && frame.pointer.y <= Screen.height && !IsPointerBlocked(frame.pointer);
+            }
+            if (grapplePointer && grapple.HasIdentity)
+            {
+                if (pointerDevice != null && frame.pointer.x >= 0 && frame.pointer.y >= 0 &&
+                    frame.pointer.x <= Screen.width && frame.pointer.y <= Screen.height && !IsPointerBlocked(frame.pointer))
+                    frame.grappleAim = frame.pointer;
+                else frame.grappleButton = default;
             }
             if (attackDevice != null && !InventoryCaptured)
                 frame.diveInput = ReadDiveInput(attackDevice, attackGesture, pointerDevice);

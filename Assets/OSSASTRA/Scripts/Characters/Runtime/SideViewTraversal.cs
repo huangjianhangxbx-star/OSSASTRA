@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Ossastra.Characters
 {
-    public enum SideViewTraversalMode { Grounded, Airborne, WallSlide, LedgeHang, LedgeClimb }
+    public enum SideViewTraversalMode { Grounded, Airborne, WallSlide, LedgeHang, LedgeClimb, WallRun }
     public enum SideTraversalEventKind { Grab, WallJump, ClimbComplete, Drop }
 
     public readonly struct SideTraversalEvent
@@ -81,7 +81,8 @@ namespace Ossastra.Characters
         public Vector3? Grip => BlocksAttack && anchor.IsValid ? anchor.Grip : (Vector3?)null;
         public string CurrentPhase => Mode == SideViewTraversalMode.LedgeClimb ? climbPhase.ToString() : Mode.ToString();
         public bool BlocksAttack => Mode == SideViewTraversalMode.LedgeHang || Mode == SideViewTraversalMode.LedgeClimb;
-        public bool OwnsAirState => BlocksAttack || Mode == SideViewTraversalMode.WallSlide || lockSteps > 0;
+        public bool OwnsAirState => BlocksAttack || Mode == SideViewTraversalMode.WallSlide || Mode == SideViewTraversalMode.WallRun || lockSteps > 0;
+        private bool wallRunBlocked;
 
         public void Reset()
         {
@@ -135,11 +136,17 @@ namespace Ossastra.Characters
 
         public void SampleContact(bool canTraverse, SideViewTraversalSettings settings)
         {
+            var previous = contact;
             contact = default;
-            if (!canTraverse || !ledgeInput.HasControl || motor.Grounded || BlocksAttack || lockSteps > 0) return;
+            if (!motor.SprintRequested || ledgeInput.HeldDirection == 0) wallRunBlocked = false;
+            if (!canTraverse || !ledgeInput.HasControl || BlocksAttack || lockSteps > 0 ||
+                motor.Grounded && !motor.CanEnterWallRun(ledgeInput.HeldDirection)) return;
             int direction = ledgeInput.HeldDirection;
             int preferred = direction != 0 ? direction : wallSide != 0 ? wallSide : 1;
             contact = probe.Wall(preferred, settings);
+            if (!contact.Exists && Mode == SideViewTraversalMode.WallRun && previous.Exists &&
+                previous.Side == direction && probe.TryLedge(previous, 0f, settings, out _, out _))
+                contact = previous;
             if (!contact.Exists) contact = probe.Wall(-preferred, settings);
         }
 
@@ -150,7 +157,8 @@ namespace Ossastra.Characters
             contact = default;
         }
 
-        public bool CanKick(SideViewTraversalSettings settings) => settings?.enabled == true && settings.allowWallJump && contact.Exists &&
+        public bool CanKick(SideViewTraversalSettings settings) => settings?.enabled == true &&
+            motor.Option(SideViewMobilityOption.WallJump) != 0 && contact.Exists &&
             (!kickedWall.Exists || kickedWall.Hit.collider != contact.Hit.collider || kickedWall.Side != contact.Side ||
              sinceKick >= settings.wallJumpSameWallSteps);
 
@@ -180,7 +188,7 @@ namespace Ossastra.Characters
                 ChangeMode(motor.Grounded ? SideViewTraversalMode.Grounded : SideViewTraversalMode.Airborne);
                 return default;
             }
-            if (!settings.allowWallJump) lockSteps = 0;
+            if (motor.Option(SideViewMobilityOption.WallJump) == 0) lockSteps = 0;
             if (lockSteps > 0)
             {
                 int elapsed = settings.wallJumpLongLockSteps - lockSteps;
@@ -205,7 +213,12 @@ namespace Ossastra.Characters
                 }
                 return Mode == SideViewTraversalMode.LedgeHang ? Hang(step, settings) : Climb(step, settings);
             }
-            if (motor.Grounded)
+            if (Mode == SideViewTraversalMode.WallRun && (motor.LastCollision & CollisionFlags.Above) != 0)
+                wallRunBlocked = true;
+            bool runningWall = !wallRunBlocked && motor.Option(SideViewMobilityOption.WallRun) != 0 &&
+                motor.SprintRequested && contact.Exists && contact.Side == ledgeInput.HeldDirection &&
+                (Mode == SideViewTraversalMode.WallRun || motor.CanEnterWallRun(contact.Side));
+            if (motor.Grounded && !runningWall)
             {
                 ClearGrabTap();
                 ChangeMode(SideViewTraversalMode.Grounded);
@@ -227,7 +240,12 @@ namespace Ossastra.Characters
                 LastRejection = "ledge-input-already-consumed";
             }
             else if (reason != null) LastRejection = reason;
-            if (settings.allowWallSlide && contact.Exists && ledgeInput.HeldDirection == contact.Side && motor.VerticalSpeed <= 0f)
+            if (runningWall)
+            {
+                ChangeMode(SideViewTraversalMode.WallRun, contact.Side);
+                return new SideViewMotion(0f, profile.mobility.wallRunSpeed);
+            }
+            if (motor.Option(SideViewMobilityOption.WallSlide) != 0 && contact.Exists && ledgeInput.HeldDirection == contact.Side && motor.VerticalSpeed <= 0f)
             {
                 if (Mode != SideViewTraversalMode.WallSlide || WallSide != contact.Side)
                 { slideTime = 0f; slideSpeed = 0f; }
@@ -246,7 +264,7 @@ namespace Ossastra.Characters
         {
             ledge = default;
             reason = null;
-            bool canGrip = motor.VerticalSpeed <= settings.gripMaxRisingSpeed;
+            bool canGrip = Mode == SideViewTraversalMode.WallRun || motor.VerticalSpeed <= settings.gripMaxRisingSpeed;
             float sweep = Mathf.Max(0f, -motor.VerticalSpeed * step);
             int direction = ledgeInput.Direction;
             if (direction != 0)

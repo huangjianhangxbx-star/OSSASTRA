@@ -47,6 +47,7 @@ namespace Ossastra.Characters
             if(!Enum.IsDefined(typeof(CharacterActionKind),request.Kind)||!Enum.IsDefined(typeof(CharacterActionSource),request.Source))reason="invalid-kind/source";
             else if(request.ActorId!=owner.ActorId||request.LifeGeneration!=owner.LifeGeneration)reason="stale-life/actor";
             else if(request.ControlRevision!=owner.ActionControlRevision)reason="stale-control";
+            else if(!owner.IsWorldPresent && !switchLinkAuthorized)reason="角色已收起";
             else if(!owner.CanSimulateIntent)reason="life/pause/focus/posture";
             else if(request.Kind==CharacterActionKind.Main&&owner.GetComponent<CharacterEquipment>() is CharacterEquipment gear&&gear.InventoryBound&&gear.RightDefinition==null)reason="main-equipment-missing";
             else if(request.Source == CharacterActionSource.SwitchLink ? !switchLinkAuthorized :

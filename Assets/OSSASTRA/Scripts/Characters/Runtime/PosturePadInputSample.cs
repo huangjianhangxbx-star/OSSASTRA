@@ -171,7 +171,7 @@ namespace Ossastra.Characters
             {
                 if (!Assigned(edge)) return;
                 held = new CharacterInputButton(device.deviceId, DeviceActionSampler.DeviceSample.NextGesture(),
-                    ControlName(edge.Button), true, false, false);
+                    ControlName(edge.Button), true, false, false, detail.time);
             }
             else if (!held.HasIdentity) return;
 
@@ -180,14 +180,14 @@ namespace Ossastra.Characters
             if (!edge.Pressed && last >= 0 && command.Pending[last].Button.SameGesture(held))
             {
                 var pending = command.Pending[last];
-                var tap = new CharacterInputButton(device.deviceId, held.GestureId, held.Control, false, true, true);
+                var tap = new CharacterInputButton(device.deviceId, held.GestureId, held.Control, false, true, true, held.PressedAt, detail.time);
                 command.Pending[last] = new SampledEdge(tap, pending.Time, pending.Move);
                 return;
             }
             // Input System and the player loop have different update boundaries. Keep the physical
             // edge, time and aim until the actual consumer samples it.
             var button = new CharacterInputButton(device.deviceId, held.GestureId, held.Control,
-                edge.Pressed, edge.Pressed, !edge.Pressed);
+                edge.Pressed, edge.Pressed, !edge.Pressed, held.PressedAt, edge.Pressed ? -1 : detail.time);
             command.Pending.Add(new SampledEdge(button, detail.time, detail.move));
         }
 

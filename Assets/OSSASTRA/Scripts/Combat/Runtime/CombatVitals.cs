@@ -141,7 +141,8 @@ namespace Ossastra.Combat
         public Health Health { get; private set; }
         public bool IsAlive => Health != null && Health.Current>0;
         public bool IsHitReacting => hitReacting && IsAlive;
-        public bool IsAvailable => isActiveAndEnabled && IsAlive;
+        internal bool WorldPresent { get; set; } = true;
+        public bool IsAvailable => WorldPresent && isActiveAndEnabled && IsAlive;
         public Vector3 WorldPosition => transform.position;
         public Transform TargetTransform => transform;
         public CombatFaction Faction => faction;

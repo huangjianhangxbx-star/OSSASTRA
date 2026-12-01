@@ -43,11 +43,12 @@ namespace Ossastra.Characters
         };
         private readonly PostureInputCommand[] ownership = new PostureInputCommand[OwnedButtons.Length];
         private PosturePadButtons previous;
-        private bool shoulderLocked, triggerLocked;
+        private bool shoulderLocked, switchChordHeld, triggerLocked;
 
         public void Reset(PosturePadButtons state, bool preserveJump = false)
         {
             previous = state;
+            switchChordHeld = false;
             shoulderLocked = (state & Shoulders) != 0;
             triggerLocked = (state & Triggers) != 0;
             for (int index = 0; index < ownership.Length; index++)
@@ -60,11 +61,17 @@ namespace Ossastra.Characters
             for (int update = 0; update < updates.Count; update++)
             {
                 var state = updates[update];
+                if (switchChordHeld && (state & Shoulders) != Shoulders)
+                {
+                    switchChordHeld = false;
+                    edges.Add(new PosturePadEdge(Shoulders, PostureInputCommand.SwitchCharacter, false, update));
+                }
                 if ((state & Shoulders) == 0) shoulderLocked = false;
                 if ((state & Triggers) == 0) triggerLocked = false;
                 if (!shoulderLocked && (state & Shoulders) == Shoulders)
                 {
                     shoulderLocked = true;
+                    switchChordHeld = accept;
                     if (accept) edges.Add(new PosturePadEdge(Shoulders, PostureInputCommand.SwitchCharacter, true, update));
                 }
                 if (!triggerLocked && (state & Triggers) == Triggers)
