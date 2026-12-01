@@ -26,7 +26,7 @@ namespace Ossastra.Development
         public const string ThemePath = Folder + "/ReferenceTheme.asset";
         private static readonly string[] PageNames = { "Record", "Skills", "Equipment", "Relics", "Collection", "Information", "Map", "Debug" };
 
-        [MenuItem("OSSASTRA/横版/七页菜单/装配当前正式场")]
+        [MenuItem("OSSASTRA/横版/主菜单/装配当前正式场")]
         public static void Install()
         {
             var scene = SceneManager.GetActiveScene();
@@ -58,13 +58,13 @@ namespace Ossastra.Development
             if (roots.Length > 1) throw new InvalidOperationException("正式场已经有多个菜单，需先核对归属。");
             var instance = roots.Length == 1 ? roots[0].gameObject : PrefabUtility.InstantiatePrefab(prefab, scene) as GameObject;
             if (instance == null) throw new InvalidOperationException("菜单实例未创建。");
-            if (roots.Length == 0) Undo.RegisterCreatedObjectUndo(instance, "安装七页菜单");
+            if (roots.Length == 0) Undo.RegisterCreatedObjectUndo(instance, "安装横版主菜单");
             var adapter = instance.GetComponent<MenuInputAdapter>();
             if (adapter == null) throw new InvalidOperationException("菜单适配器缺失。");
             var installer = installers[0];
             if (installer.gameMenu != adapter)
             {
-                Undo.RecordObject(installer, "绑定七页菜单");
+                Undo.RecordObject(installer, "绑定横版主菜单");
                 installer.gameMenu = adapter;
                 PrefabUtility.RecordPrefabInstancePropertyModifications(installer);
                 EditorSceneManager.MarkSceneDirty(scene);
