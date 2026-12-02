@@ -21,6 +21,8 @@ namespace Ossastra.Commerce.Presentation
         private Texture2D image;
         private string skin, animationName, referenceBone;
         private bool showing;
+        private MaskableGraphic colorTarget;
+        private PortraitAtmosphereMaterials atmosphereMaterials;
 
         public bool HasSpine => graphic != null && graphic.IsValid;
 
@@ -57,6 +59,7 @@ namespace Ossastra.Commerce.Presentation
             if (reveal)
             {
                 RefreshArtwork();
+                UpdateAtmosphere();
                 ApplyPlacement();
             }
         }
@@ -81,6 +84,7 @@ namespace Ossastra.Commerce.Presentation
         private void OnDisable()
         {
             if (viewCanvas == null) return;
+            ReleaseAtmosphere();
             viewCanvas.enabled = false;
             artwork.gameObject.SetActive(false);
             opacity.alpha = 0;
@@ -95,6 +99,7 @@ namespace Ossastra.Commerce.Presentation
                 RefreshArtwork();
                 ApplyPlacement();
             }
+            UpdateAtmosphere();
             float duration = showing ? profile.fadeSeconds : profile.fadeOutSeconds;
             float target = showing ? 1f : 0f;
             opacity.alpha = duration <= 0 ? target : Mathf.MoveTowards(opacity.alpha, target, Time.unscaledDeltaTime / duration);
@@ -115,6 +120,8 @@ namespace Ossastra.Commerce.Presentation
             if (!artwork.gameObject.activeSelf) artwork.gameObject.SetActive(true);
             if (prefab == profile.skeletonGraphicPrefab && image == profile.fallbackImage &&
                 skin == profile.skin && animationName == profile.idleAnimation && referenceBone == profile.referenceBone) return;
+            ReleaseAtmosphere();
+            colorTarget = null;
             foreach (Transform child in artwork)
             {
                 child.gameObject.SetActive(false);
@@ -127,7 +134,7 @@ namespace Ossastra.Commerce.Presentation
             animationName = profile.idleAnimation;
             referenceBone = profile.referenceBone;
 
-            if (prefab != null && PrepareSpine()) return;
+            if (prefab != null && PrepareSpine()) { colorTarget = graphic; return; }
             if (image == null) return;
             var art = new GameObject("Portrait Source Image", typeof(RectTransform), typeof(RawImage));
             var rect = (RectTransform)art.transform;
@@ -138,6 +145,20 @@ namespace Ossastra.Commerce.Presentation
             var fallback = art.GetComponent<RawImage>();
             fallback.texture = image;
             fallback.raycastTarget = false;
+            colorTarget = fallback;
+        }
+
+        private void UpdateAtmosphere()
+        {
+            if (colorTarget == null) return;
+            if (atmosphereMaterials == null) atmosphereMaterials = new PortraitAtmosphereMaterials(colorTarget);
+            atmosphereMaterials.Update(profile.EffectiveAtmosphere);
+        }
+
+        private void ReleaseAtmosphere()
+        {
+            atmosphereMaterials?.Release();
+            atmosphereMaterials = null;
         }
 
         private bool PrepareSpine()

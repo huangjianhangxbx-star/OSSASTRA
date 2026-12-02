@@ -35,6 +35,7 @@ namespace Ossastra.WorldRendering.SideView
             if (!camera.TryGetComponent<SideViewRenderComparison>(out var comparison) || !comparison.UsesLayeredWorld ||
                 data.cameraData.postProcessEnabled || data.cameraData.renderType != CameraRenderType.Base)
             {
+                SideViewPortraitGrade.Skip(camera, comparison, "当前相机未使用横版共享成片");
                 Release(id);
                 return;
             }
@@ -312,10 +313,12 @@ namespace Ossastra.WorldRendering.SideView
                     cmd.SetGlobalTexture(BloomId, bloom.nameID);
                 }
                 else cmd.SetGlobalTexture(BloomId, Texture2D.blackTexture);
-                cmd.SetGlobalFloat("_SvSkipCandidateCurves", comparison.IsOSLightCandidate && !SideViewOSLightControls.GradeEnabled ? 1 : 0);
+                bool skipCurves = comparison.IsOSLightCandidate && !SideViewOSLightControls.GradeEnabled;
+                cmd.SetGlobalFloat("_SvSkipCandidateCurves", skipCurves ? 1 : 0);
                 cmd.SetGlobalVector(BloomScaleId, new Vector4(1, 1, 0, 0));
                 cmd.SetGlobalVector(SourceSizeId, TexelSize(source));
                 Blitter.BlitCameraTexture(cmd, source, cameraColor, material, 3);
+                SideViewPortraitGrade.Publish(cmd, camera, comparison, material, skipCurves);
                 cmd.SetGlobalTexture(BloomId, Texture2D.blackTexture);
                 context.ExecuteCommandBuffer(cmd);
                 CommandBufferPool.Release(cmd);

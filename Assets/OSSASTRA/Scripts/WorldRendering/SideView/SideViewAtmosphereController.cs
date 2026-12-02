@@ -40,6 +40,7 @@ namespace Ossastra.WorldRendering.SideView
         public bool IsApplied => ownedGrade != null && EffectiveMaterial == ownedGrade;
         public float TransitionProgress { get; private set; } = 1f;
         public Material EffectiveMaterial { get; private set; }
+        internal Color PortraitAmbient { get; private set; }
         public string Status { get; private set; } = "等待相机绘制";
 
         public void SetProfile(SceneAtmosphereProfileSO profile, float seconds = -1f)
@@ -83,7 +84,11 @@ namespace Ossastra.WorldRendering.SideView
             if (previewBase)
                 return UseBase(baseGrade, "临时预览基础画面");
             if (SceneStrength == 0f || snapshot.IsNeutral)
-                return UseBase(baseGrade, "基础画面");
+            {
+                UseBase(baseGrade, "基础画面");
+                PortraitAmbient = snapshot.PortraitAmbient;
+                return baseGrade;
+            }
             if (!baseGrade.HasProperty(FogId) || !baseGrade.HasProperty(SoftId) || !baseGrade.HasProperty(FarId))
                 return UseBase(baseGrade, "基础成片材质缺少氛围参数");
 
@@ -101,6 +106,7 @@ namespace Ossastra.WorldRendering.SideView
                 ownedGrade.CopyPropertiesFromMaterial(baseGrade);
 
             snapshot.Apply(ownedGrade);
+                PortraitAmbient = snapshot.PortraitAmbient;
             EffectiveMaterial = ownedGrade;
             Status = TransitionProgress < 1f ? "正在过渡" : "氛围已生效";
             return ownedGrade;
@@ -115,6 +121,7 @@ namespace Ossastra.WorldRendering.SideView
                 ownedGrade = null;
             }
             EffectiveMaterial = null;
+            PortraitAmbient = Color.clear;
         }
 
         private Material UseBase(Material baseGrade, string status)
@@ -156,6 +163,7 @@ namespace Ossastra.WorldRendering.SideView
             private float fogDensity;
             private float farFogDensity;
             private Vector4 weightedFogColor;
+            private Vector4 weightedPortraitTint;
             private Vector2 weightedSoft;
             private Vector2 weightedGrain;
             private float monochrome;
@@ -163,6 +171,10 @@ namespace Ossastra.WorldRendering.SideView
 
             public bool IsNeutral => saturation == 1f && bloomIntensity == 1f && bloomRadius == 1f &&
                 fogDensity == 0f && farFogDensity == 0f && weightedSoft.x == 0f && weightedGrain.x == 0f;
+
+            public Color PortraitAmbient => weightedPortraitTint.w > 0f
+                ? new Color(weightedPortraitTint.x / weightedPortraitTint.w, weightedPortraitTint.y / weightedPortraitTint.w,
+                    weightedPortraitTint.z / weightedPortraitTint.w, weightedPortraitTint.w) : Color.clear;
 
             public static Snapshot FromProfile(SceneAtmosphereProfileSO profile, float strength)
             {
@@ -183,6 +195,7 @@ namespace Ossastra.WorldRendering.SideView
                     fogDensity = fog,
                     farFogDensity = far,
                     weightedFogColor = new Vector4(tint.r * tintWeight, tint.g * tintWeight, tint.b * tintWeight, tintWeight),
+                    weightedPortraitTint = new Vector4(profile.fogColor.r, profile.fogColor.g, profile.fogColor.b, 1f) * strength,
                     weightedSoft = new Vector2(soft, soft * Mathf.Clamp(profile.softRadius, 0f, 12f)),
                     weightedGrain = new Vector2(grain, grain * Mathf.Clamp01(profile.grainStrength)),
                     monochrome = grain * Mathf.Clamp01(profile.grainMonochrome),
@@ -200,6 +213,7 @@ namespace Ossastra.WorldRendering.SideView
                     fogDensity = Mathf.Lerp(from.fogDensity, to.fogDensity, t),
                     farFogDensity = Mathf.Lerp(from.farFogDensity, to.farFogDensity, t),
                     weightedFogColor = Vector4.Lerp(from.weightedFogColor, to.weightedFogColor, t),
+                    weightedPortraitTint = Vector4.Lerp(from.weightedPortraitTint, to.weightedPortraitTint, t),
                     weightedSoft = Vector2.Lerp(from.weightedSoft, to.weightedSoft, t),
                     weightedGrain = Vector2.Lerp(from.weightedGrain, to.weightedGrain, t),
                     monochrome = Mathf.Lerp(from.monochrome, to.monochrome, t),

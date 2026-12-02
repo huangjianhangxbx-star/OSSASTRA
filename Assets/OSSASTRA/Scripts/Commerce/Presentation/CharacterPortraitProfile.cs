@@ -4,9 +4,35 @@
  */
 using Spine.Unity;
 using UnityEngine;
+using System;
 
 namespace Ossastra.Commerce.Presentation
 {
+    public enum PortraitAtmosphereMode
+    {
+        [InspectorName("A 原色")] Original,
+        [InspectorName("B 共享场景调色")] Shared,
+        [InspectorName("C 共享场景调色与环境色")] SharedWithAmbient
+    }
+
+    [Serializable]
+    public struct PortraitAtmosphereResponse
+    {
+        [InspectorName("场景调色模式")] public PortraitAtmosphereMode mode;
+        [Range(0, 1), InspectorName("颜色跟随强度")] public float colorStrength;
+        [Range(0, 1), InspectorName("明暗跟随强度")] public float lightStrength;
+        [Range(0, 1), InspectorName("环境色跟随强度（C 档）")] public float ambientStrength;
+
+        public static PortraitAtmosphereResponse Recommended => new PortraitAtmosphereResponse
+        {
+            mode = PortraitAtmosphereMode.Shared, colorStrength = .65f, lightStrength = .30f, ambientStrength = .12f
+        };
+
+        internal Vector4 Weights => mode == PortraitAtmosphereMode.Original ? Vector4.zero : new Vector4(
+            Mathf.Clamp01(colorStrength), Mathf.Clamp01(lightStrength),
+            mode == PortraitAtmosphereMode.SharedWithAmbient ? Mathf.Clamp01(ambientStrength) : 0f, 0f);
+    }
+
     [CreateAssetMenu(menuName = "OSSASTRA/交互/角色立绘")]
     public sealed class CharacterPortraitProfile : ScriptableObject
     {
@@ -47,5 +73,34 @@ namespace Ossastra.Commerce.Presentation
         public int blurDownsample = 2;
         [Range(0, 1), InspectorName("背景压暗")]
         public float backgroundDim = .28f;
+
+        [InspectorName("立绘场景调色")]
+        public PortraitAtmosphereResponse atmosphere = new PortraitAtmosphereResponse
+            { mode = PortraitAtmosphereMode.Original, colorStrength = .65f, lightStrength = .30f, ambientStrength = .12f };
+
+#if UNITY_EDITOR
+        // Enter Play can preserve domain and asset instances. A new session expires their
+        // previews without a registry retaining temporary profiles or art assets.
+        private static int previewSession;
+        [NonSerialized] private int previewGeneration;
+        [NonSerialized] private bool previewing;
+        [NonSerialized] private PortraitAtmosphereResponse preview;
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetPreviews() => previewSession++;
+
+        public void SetAtmospherePreview(PortraitAtmosphereResponse value)
+        {
+            if (!Application.isPlaying) return;
+            preview = value;
+            previewing = true;
+            previewGeneration = previewSession;
+        }
+
+        public void ClearAtmospherePreview() => previewing = false;
+        public bool HasAtmospherePreview => Application.isPlaying && previewing && previewGeneration == previewSession;
+        public PortraitAtmosphereResponse EffectiveAtmosphere => HasAtmospherePreview ? preview : atmosphere;
+#else
+        public PortraitAtmosphereResponse EffectiveAtmosphere => atmosphere;
+#endif
     }
 }
