@@ -46,9 +46,50 @@ Shader "Hidden/Ossastra/SideView/AceLightMapWriter"
         }
         Pass
         {
+            Name "AceLocalExposure"
+            Cull Off ZWrite Off ZTest Always
+            Blend One One
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+            TEXTURE2D(_AceWriterMask); SAMPLER(sampler_AceWriterMask);
+            float4x4 _AceWriterViewProjection;
+            float4 _AceWriterShape, _AceWriterAmbient, _AceWriterBright, _AceWriterHighlight;
+            float _AceWriterIntensity;
+
+            struct Varyings { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                static const float2 corners[6] = {
+                    float2(0,0), float2(1,0), float2(1,1), float2(0,0), float2(1,1), float2(0,1)
+                };
+                Varyings output;
+                output.uv = corners[id];
+                float3 world = TransformObjectToWorld(float3(output.uv - .5, 0));
+                output.position = mul(_AceWriterViewProjection, float4(world,1));
+                return output;
+            }
+
+            float _AceExposureGain;
+            float4 Frag(Varyings input) : SV_Target
+            {
+                float radial = saturate((1 - 2 * length(input.uv - .5)) * _AceWriterShape.y);
+                float mask = SAMPLE_TEXTURE2D(_AceWriterMask, sampler_AceWriterMask, input.uv).a;
+                float weight = pow(radial, _AceWriterShape.x) * mask * _AceWriterAmbient.a;
+                return float4(_AceWriterAmbient.rgb * (weight * _AceWriterIntensity * _AceExposureGain), 0);
+            }
+            ENDHLSL
+        }
+        Pass
+        {
             Name "AceLightMap"
             Cull Off ZWrite Off ZTest Always
             Blend SrcAlpha OneMinusSrcAlpha
+            Blend 3 SrcAlpha OneMinusSrcAlpha, Zero OneMinusSrcAlpha
 
             HLSLPROGRAM
             #pragma target 4.5

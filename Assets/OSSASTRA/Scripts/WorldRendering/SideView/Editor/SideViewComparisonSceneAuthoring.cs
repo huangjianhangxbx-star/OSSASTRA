@@ -374,8 +374,7 @@ namespace Ossastra.WorldRendering.SideView
             }
             var row = CreateObject("RenderComparison", scene, canvas.transform, typeof(RectTransform)).GetComponent<RectTransform>();
             SetRect(row, new Vector2(.5f, 1f), new Vector2(0f, -32f), new Vector2(340f, 58f));
-            CreateButton(row, font, localized ? "A 旧主场" : "A  Legacy", -79f, comparison.SelectLegacy);
-            CreateButton(row, font, localized ? "B 丝之歌" : "B  Silksong", 79f, comparison.SelectSilksong);
+            CreateButton(row, font, localized ? "B 丝之歌" : "B  Silksong", -158f, comparison.SelectSilksong);
             var status = CreateText(row, font, "ComparisonStatus", string.Empty);
             SetRect(status.rectTransform, new Vector2(.5f, 1f), new Vector2(0f, -48f), new Vector2(340f, 20f));
             return status;

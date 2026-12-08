@@ -12,9 +12,16 @@ namespace Ossastra.WorldRendering.SideView
         [Range(0f, 1f), Tooltip("相对于基础画面的色彩保留比例。")]
         public float colorRetention = .7f;
 
+        [Range(0f, 1f), Tooltip("指定 UI 装饰的饱和度，1 保留原色。")]
+        public float uiSaturation = .9f;
+        [Range(.5f, 1.5f), Tooltip("指定 UI 装饰的对比度，1 保留原对比度。")]
+        public float uiContrast = 1f;
+
         [Tooltip("用颜色选择器设置雾色。透明度由下方雾量决定。")]
         public Color fogColor = new Color(.47f, .52f, .50f);
         [Range(0f, 1f)] public float fogDensity = .06f;
+        [Range(0f, 1f), Tooltip("近黑色像素获分配的全景雾比例，包含描边与剪影。")]
+        public float shadowFogResponse = .25f;
         [Range(0f, 1f)] public float farFogDensity = .035f;
         [Range(0f, 1f)] public float softAmount = .075f;
         [Range(0f, 12f), Tooltip("以最终画面像素为单位。")]

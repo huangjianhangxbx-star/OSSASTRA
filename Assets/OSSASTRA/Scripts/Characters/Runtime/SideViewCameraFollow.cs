@@ -8,6 +8,33 @@ using UnityEngine;
 
 namespace Ossastra.Characters
 {
+    /// <summary>地图保存的正对 XY 游玩面的竖向构图。停用时沿用场景相机。</summary>
+    [System.Serializable]
+    public sealed class SideViewMapLens
+    {
+        public const float RecommendedHeight = 16.19681f;
+        public const float RecommendedFov = 24f;
+        public bool enabled;
+        [Min(.1f)] public float visibleHeight = RecommendedHeight;
+        [Range(5f, 90f)] public float fieldOfView = RecommendedFov;
+
+        public float VerticalFov => Mathf.Clamp(fieldOfView, 5f, 90f);
+        public float PlaneDistance => Mathf.Max(.1f, visibleHeight) /
+            (2f * Mathf.Tan(.5f * Mathf.Deg2Rad * VerticalFov));
+
+        public static bool TryMeasure(Camera camera, float planeZ, out float height)
+        {
+            height = 0f;
+            if (camera == null || Vector3.Dot(camera.transform.forward, Vector3.forward) < .9999f) return false;
+            var plane = new Plane(Vector3.forward, new Vector3(0f, 0f, planeZ));
+            var bottom = camera.ViewportPointToRay(new Vector3(.5f, 0f));
+            var top = camera.ViewportPointToRay(new Vector3(.5f, 1f));
+            if (!plane.Raycast(bottom, out float a) || !plane.Raycast(top, out float b)) return false;
+            height = Vector3.Distance(bottom.GetPoint(a), top.GetPoint(b));
+            return height > .1f;
+        }
+    }
+
     /// <summary>唯一横版镜头写入者。消费主控的显示锚点和运动事实，投影由实际相机提供。</summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(Camera))]
@@ -34,6 +61,26 @@ namespace Ossastra.Characters
         private float requestedSwitchZoom = 1f;
         private float originalProjection, appliedProjection;
         private bool ownsProjection, projectionWasOrthographic;
+        private Transform mapPlane;
+        private SideViewMapLens mapLens;
+        private bool ownsMapLens, savedOrthographic;
+        private float savedFov, savedDepth, baseLensFov;
+
+        private Transform boundsOwner;
+        private Rect mapBounds;
+        public Rect CameraBounds => boundsOwner != null ? mapBounds : LegacyCameraBounds;
+        public Rect LegacyCameraBounds => profile != null ? profile.worldBounds : new Rect(-18, -8, 80, 23);
+
+        public void SetMapBounds(Transform owner, Rect bounds)
+        {
+            boundsOwner = owner;
+            mapBounds = bounds;
+        }
+
+        public void ReleaseMapBounds(Transform owner)
+        {
+            if (boundsOwner == owner) boundsOwner = null;
+        }
 
         public Vector2 TargetCenter { get; private set; }
         public Vector3 BasePosition { get; private set; }
@@ -41,6 +88,67 @@ namespace Ossastra.Characters
         public SideViewCameraShakeSettings ShakeSettings => shake;
 
         public void Configure(CharacterControlCoordinator coordinator) => session = coordinator;
+
+        public void BindMapLens(Transform plane, SideViewMapLens lens)
+        {
+            if (mapPlane != plane) RestoreMapLens();
+            mapPlane = plane;
+            mapLens = lens;
+        }
+
+        public void ReleaseMapLens(Transform plane)
+        {
+            if (mapPlane != plane) return;
+            mapPlane = null;
+            mapLens = null;
+            RestoreMapLens();
+        }
+
+        private float ApplyMapLens()
+        {
+            if (mapPlane == null || mapLens == null || !mapLens.enabled ||
+                Vector3.Dot(transform.forward, Vector3.forward) < .9999f)
+            {
+                RestoreMapLens();
+                return depth;
+            }
+
+            float targetFov = mapLens.VerticalFov;
+            if (!ownsMapLens || targetFov != baseLensFov)
+            {
+                RestoreSwitchProjection();
+                if (!ownsMapLens)
+                {
+                    savedOrthographic = view.orthographic;
+                    savedFov = view.fieldOfView;
+                    savedDepth = transform.position.z;
+                }
+                ownsMapLens = true;
+                view.orthographic = false;
+                view.fieldOfView = baseLensFov = targetFov;
+            }
+            float targetZ = mapPlane.position.z - mapLens.PlaneDistance;
+            if (targetZ != BasePosition.z || targetZ != transform.position.z) SetDepth(targetZ);
+            return targetZ;
+        }
+
+        private void RestoreMapLens()
+        {
+            if (!ownsMapLens) return;
+            RestoreSwitchProjection();
+            view.orthographic = savedOrthographic;
+            view.fieldOfView = savedFov;
+            SetDepth(savedDepth);
+            ownsMapLens = false;
+        }
+
+        private void SetDepth(float z)
+        {
+            var position = transform.position;
+            position.z = z;
+            transform.position = position;
+            BasePosition = new Vector3(BasePosition.x, BasePosition.y, z);
+        }
 
         private void Awake()
         {
@@ -62,6 +170,7 @@ namespace Ossastra.Characters
         {
             ClearSwitchZoom();
             ClearShake();
+            RestoreMapLens();
             ResetFollow();
         }
 
@@ -145,6 +254,7 @@ namespace Ossastra.Characters
 
         private void LateUpdate()
         {
+            float cameraZ = ApplyMapLens();
             var current = session == null ? null : session.Current;
             if (current == null)
             {
@@ -176,13 +286,13 @@ namespace Ossastra.Characters
             var center = (Vector2)BasePosition;
             Vector2 minOffset = default, maxOffset = default;
             float viewportHeight = view.orthographic ? view.orthographicSize * 2f :
-                2f * Mathf.Abs(anchor.z - depth) * Mathf.Tan(view.fieldOfView * .5f * Mathf.Deg2Rad);
+                2f * Mathf.Abs(anchor.z - cameraZ) * Mathf.Tan(view.fieldOfView * .5f * Mathf.Deg2Rad);
             float footY = anchor.y;
             if (followedBody != null && followedBody.enabled)
                 footY += followedBody.bounds.min.y - current.transform.position.y;
             // 底部快捷栏、角色卡和技能键最高至屏高约 30%。按实际投影预留脚底空间。
             // 跌出房间时止于房间下沿，以免镜头追进地图之外。
-            if (profile != null) footY = Mathf.Max(footY, profile.worldBounds.yMin);
+            if (profile != null || boundsOwner != null) footY = Mathf.Max(footY, CameraBounds.yMin);
             const float footViewportFloor = .32f;
             float highestSafeCenter = footY + (.5f - footViewportFloor) * viewportHeight;
             if (profile == null)
@@ -232,18 +342,19 @@ namespace Ossastra.Characters
                 center.y = highestSafeCenter;
                 velocity.y = Mathf.Min(velocity.y, 0f);
             }
-            BasePosition = new Vector3(center.x, center.y, depth);
+            BasePosition = new Vector3(center.x, center.y, cameraZ);
             // 用角色平面的可见高度标定平移幅度，镜头缩放时仍保持相近的屏幕占比。
             var finalCenter = center + impactShake.Tick(elapsed, viewportHeight, shake);
-            if (profile != null) finalCenter = Confine(finalCenter, minOffset, maxOffset);
+            if (profile == null && boundsOwner != null) ReadViewportOffsets(anchor.z, out minOffset, out maxOffset);
+            if (profile != null || boundsOwner != null) finalCenter = Confine(finalCenter, minOffset, maxOffset);
             finalCenter.y = Mathf.Min(finalCenter.y, highestSafeCenter);
             AppliedShakeOffset = finalCenter - center;
-            transform.position = new Vector3(finalCenter.x, finalCenter.y, depth);
+            transform.position = new Vector3(finalCenter.x, finalCenter.y, cameraZ);
         }
 
         private Vector2 Confine(Vector2 center, Vector2 minOffset, Vector2 maxOffset)
-            => new Vector2(ConfineAxis(center.x, profile.worldBounds.xMin - minOffset.x, profile.worldBounds.xMax - maxOffset.x),
-                ConfineAxis(center.y, profile.worldBounds.yMin - minOffset.y, profile.worldBounds.yMax - maxOffset.y));
+            => new Vector2(ConfineAxis(center.x, CameraBounds.xMin - minOffset.x, CameraBounds.xMax - maxOffset.x),
+                ConfineAxis(center.y, CameraBounds.yMin - minOffset.y, CameraBounds.yMax - maxOffset.y));
 
         private static float ConfineAxis(float desired, float minimum, float maximum)
             => minimum <= maximum ? Mathf.Clamp(desired, minimum, maximum) : (minimum + maximum) * .5f;

@@ -90,6 +90,8 @@ Shader "Hidden/Ossastra/SideView/ComparisonDarkness"
             return OverlayColor(sprite.rgb, coverage);
         }
 
+        float _SvHybridHdrHighlights;
+
         float4 CompositeOverlaysFragment(Varyings input) : SV_Target
         {
             UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
@@ -101,7 +103,10 @@ Shader "Hidden/Ossastra/SideView/ComparisonDarkness"
 
             float3 world = LinearToSRGB(saturate(source.rgb));
             float3 composite = saturate(overlays.rgb + world * (1.0 - overlays.a));
-            return float4(SRGBToLinear(composite), source.a);
+            float3 result = SRGBToLinear(composite);
+            if (_SvHybridHdrHighlights > .5)
+                result += max(source.rgb - 1, 0) * (1 - overlays.a);
+            return float4(result, source.a);
         }
         ENDHLSL
 

@@ -23,6 +23,9 @@ namespace Ossastra.WorldRendering.VoxelSurface
         public bool developmentOnly;
         public VoxelSurfaceProfileSO responseProfile;
         public MaterialOverride[] materials = Array.Empty<MaterialOverride>();
+        [Tooltip("仅混合洞穴专用候选需要独立的灯光设置。")]
+        public HybridVoxelLightingSettings hybridLighting;
+        [HideInInspector] public bool hybridIsDefault;
 
         public bool Validate(out string reason)
         {
@@ -48,5 +51,6 @@ namespace Ossastra.WorldRendering.VoxelSurface
         public bool developmentOnly;
         public VoxelSurfaceSettings settings;
         public VoxelSurfaceLookSO.MaterialOverride[] materials;
+        public HybridVoxelLightingSettings hybridLighting;
     }
 }

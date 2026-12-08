@@ -4,6 +4,7 @@
  */
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -59,7 +60,6 @@ namespace Ossastra.WorldRendering.SideView
             public string SourceShader => sourceShader;
             public string SurfaceKind => surfaceKind;
 
-#if UNITY_EDITOR
             public Entry(Renderer renderer, Material sourceMaterial, bool belowActors, bool farBackground,
                 bool replacementCoverage, bool projectLightMap, float environmentRole, float metadataRole,
                 float originalAmbient, Vector4 originalColorScale, string sourceShader, string surfaceKind)
@@ -77,7 +77,6 @@ namespace Ossastra.WorldRendering.SideView
                 this.sourceShader = sourceShader;
                 this.surfaceKind = surfaceKind;
             }
-#endif
 
             // 调用者持有 variant 并负责共享、挂接和销毁。这里不写 Renderer 或原材质。
             public void ConfigureVariant(Material variant)
@@ -110,10 +109,40 @@ namespace Ossastra.WorldRendering.SideView
         }
 
         [SerializeField] private Entry[] entries = Array.Empty<Entry>();
-        public IReadOnlyList<Entry> Entries => entries;
+        private readonly Dictionary<int, Entry[]> runtimeCards = new Dictionary<int, Entry[]>();
+        private readonly Dictionary<int, Renderer[]> runtimeSuppressed = new Dictionary<int, Renderer[]>();
+        private Entry[] combined;
+        public IReadOnlyList<Entry> Entries => combined ?? entries;
+
+        // Supply an immutable snapshot so an active camera notices the changed set on its next frame.
+        public void SetRuntimeCards(Component owner, Entry[] cards, Renderer[] suppressed = null)
+        {
+            int key = owner.GetInstanceID();
+            if (cards != null && cards.Length > 0) runtimeCards[key] = cards;
+            else runtimeCards.Remove(key);
+            if (suppressed != null && suppressed.Length > 0) runtimeSuppressed[key] = suppressed;
+            else runtimeSuppressed.Remove(key);
+            MergeCards();
+        }
+
+        private void MergeCards()
+        {
+            if (runtimeCards.Count == 0 && runtimeSuppressed.Count == 0)
+            {
+                combined = null;
+                return;
+            }
+            var hidden = new HashSet<Renderer>(runtimeSuppressed.Values.SelectMany(cards => cards));
+            combined = entries.Where(entry => !hidden.Contains(entry.Renderer))
+                .Concat(runtimeCards.Values.SelectMany(cards => cards)).ToArray();
+        }
 
 #if UNITY_EDITOR
-        public void SetAuthoringEntries(Entry[] value) => entries = value ?? throw new ArgumentNullException(nameof(value));
+        public void SetAuthoringEntries(Entry[] value)
+        {
+            entries = value ?? throw new ArgumentNullException(nameof(value));
+            MergeCards();
+        }
 #endif
     }
 }

@@ -17,12 +17,17 @@ namespace Ossastra.WorldRendering.VoxelSurface
         public static bool SaveFullLook(VoxelSurfaceComparison comparison, string verifiedPath)
         {
             if (comparison == null) return false;
+            var hybrid = comparison.GetComponent<HybridVoxelSurfaceSession>();
             var target = comparison.saveLookTarget;
-            var snapshot = comparison.ExportLookSession();
+            var snapshot = hybrid != null ? hybrid.CaptureLook() : comparison.ExportLookSession();
             string path = (verifiedPath ?? "").Replace('\\', '/');
             if (target == null || !EditorUtility.IsPersistent(target) || AssetDatabase.GetAssetPath(target) != path ||
                 !path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
                 return Failure(comparison, "请先登记明确的独立saveLookTarget；仅允许写该资产。", path);
+            if (hybrid != null && (!HybridVoxelSurfaceSave.TryScope(comparison, hybrid, out _) ||
+                EditorUtility.IsDirty(target) || EditorUtility.IsDirty(target.responseProfile) ||
+                snapshot?.hybridLighting?.dayCycle == null || !EditorUtility.IsPersistent(snapshot.hybridLighting.dayCycle)))
+                return Failure(comparison, "混合场景身份或独立保存目标无效，或已有未保存编辑。", path);
             if (snapshot == null || snapshot.settings == null || snapshot.materials == null || snapshot.materials.Length == 0)
                 return Failure(comparison, "当前没有可保存的完整候选会话。", path);
             var profile = target.responseProfile;
@@ -40,22 +45,29 @@ namespace Ossastra.WorldRendering.VoxelSurface
             target.label = snapshot.label;
             target.developmentOnly = snapshot.developmentOnly;
             target.materials = CopyMappings(snapshot.materials);
+            if (hybrid != null) target.hybridLighting = snapshot.hybridLighting.Clone();
             profile.settings = settings;
             EditorUtility.SetDirty(profile); EditorUtility.SetDirty(target);
             AssetDatabase.SaveAssetIfDirty(profile); AssetDatabase.SaveAssetIfDirty(target);
             comparison.ReportLookSaveResult("完整候选已保存：" + path + "；响应 " + AssetDatabase.GetAssetPath(profile) +
                 "；来源 " + comparison.ActiveLookLabel + "；明确映射 " + comparison.MappedRendererCount + " 对象；默认未改变。", path, target, false);
+            if (hybrid != null) hybrid.CandidateSaved();
             return true;
         }
 
         public static bool SetLookDefault(VoxelSurfaceComparison comparison)
         {
             if (comparison == null) return false;
+            var hybrid = comparison.GetComponent<HybridVoxelSurfaceSession>();
             var candidate = comparison.LastSavedLook != null ? comparison.LastSavedLook : comparison.saveLookTarget;
             string path = candidate == null ? "" : AssetDatabase.GetAssetPath(candidate);
-            if (comparison.ActiveLook == null || candidate == null || candidate.developmentOnly || !EditorUtility.IsPersistent(candidate) || !candidate.Validate(out var reason))
+            if (hybrid != null && (!HybridVoxelSurfaceSave.TryScope(comparison, hybrid, out _) ||
+                candidate != comparison.saveLookTarget))
+                return Failure(comparison, "混合场景或保存目标已经切换。", path);
+            var currentLook = hybrid != null ? hybrid.CaptureLook() : comparison.ExportLookSession();
+            if (currentLook == null || candidate == null || candidate.developmentOnly || !EditorUtility.IsPersistent(candidate) || !candidate.Validate(out var reason))
                 return Failure(comparison, "请先保存完整候选，再显式设为本对象集默认。", path);
-            if (!TryFingerprint(comparison.ExportLookSession(), out var current, out reason) ||
+            if (!TryFingerprint(currentLook, out var current, out reason) ||
                 !TryFingerprint(Snapshot(candidate), out var saved, out reason) || current != saved || candidate.responseProfile.settings.diagnostic != 0)
                 return Failure(comparison, "当前完整配色/响应与已存候选不一致；请先保存。" + reason, path);
             return VoxelSurfaceProfileSave.QueueLookDefault(comparison, candidate, saved);
@@ -70,6 +82,9 @@ namespace Ossastra.WorldRendering.VoxelSurface
         {
             if (comparison == null || candidate == null || candidate.developmentOnly || !candidate.Validate(out var reason) || candidate.responseProfile.settings.diagnostic != 0)
                 return comparison == null ? false : Failure(comparison, "完整候选不合法或包含诊断，默认未写入。", path);
+            var hybrid = comparison.GetComponent<HybridVoxelSurfaceSession>();
+            if (hybrid != null) return HybridVoxelSurfaceSave.StoreDefault(comparison, hybrid, candidate) ||
+                Failure(comparison, "混合场景或默认目标已变化、停用，或者仍有未保存修改。", path);
             var scene = comparison.gameObject.scene;
             if (scene.isDirty) return Failure(comparison, "完整默认尚未固化：请先保存场景，再点设默认；候选已保留。", path);
             comparison.RestoreOriginal();
@@ -100,11 +115,22 @@ namespace Ossastra.WorldRendering.VoxelSurface
             rows.Sort(StringComparer.Ordinal);
             // Profile身份允许另存为独立目标；实际参数和材质依赖才决定是否为同一外观。
             fingerprint = (value.developmentOnly ? "dev|" : "normal|") + JsonUtility.ToJson(settings) + "|" + string.Join("|", rows);
+            if (value.hybridLighting != null)
+            {
+                if (value.hybridLighting.dayCycle == null || !EditorUtility.IsPersistent(value.hybridLighting.dayCycle))
+                { reason = "混合受光需要明确的持久化昼夜档"; return false; }
+                string day = AssetDatabase.GetAssetPath(value.hybridLighting.dayCycle);
+                var lighting = value.hybridLighting.Clone();
+                lighting.Sanitize();
+                lighting.dayCycle = null;
+                fingerprint += "|" + AssetDatabase.AssetPathToGUID(day) + ":" + AssetDatabase.GetAssetDependencyHash(day)
+                    + ":" + JsonUtility.ToJson(lighting);
+            }
             reason = ""; return true;
         }
 
-        static VoxelSurfaceLookSnapshot Snapshot(VoxelSurfaceLookSO look)
-        { return look == null || look.responseProfile == null ? null : new VoxelSurfaceLookSnapshot { label = look.label, developmentOnly = look.developmentOnly, settings = look.responseProfile.settings, materials = look.materials }; }
+        internal static VoxelSurfaceLookSnapshot Snapshot(VoxelSurfaceLookSO look)
+        { return look == null || look.responseProfile == null ? null : new VoxelSurfaceLookSnapshot { label = look.label, developmentOnly = look.developmentOnly, settings = look.responseProfile.settings, materials = look.materials, hybridLighting = look.hybridLighting }; }
 
         static string Identity(Material material)
         {
@@ -131,7 +157,7 @@ namespace Ossastra.WorldRendering.VoxelSurface
         static bool IsProtectedProfile(VoxelSurfaceComparison c, VoxelSurfaceProfileSO p)
         { return p == c.originalCLiveProfile || p == c.shapedBaselineProfile || p == c.shapedProfile || p == c.calibratedProfile; }
 
-        static VoxelSurfaceLookSO.MaterialOverride[] CopyMappings(VoxelSurfaceLookSO.MaterialOverride[] source)
+        internal static VoxelSurfaceLookSO.MaterialOverride[] CopyMappings(VoxelSurfaceLookSO.MaterialOverride[] source)
         {
             var result = new VoxelSurfaceLookSO.MaterialOverride[source.Length];
             for (int i = 0; i < source.Length; ++i) result[i] = source[i].Clone();

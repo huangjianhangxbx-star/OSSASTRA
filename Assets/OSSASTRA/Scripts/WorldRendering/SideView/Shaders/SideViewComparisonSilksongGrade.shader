@@ -19,6 +19,7 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         [HideInInspector] _SvAtmosFog ("场景薄雾（线性 RGB，密度）", Vector) = (0, 0, 0, 0)
         [HideInInspector] _SvAtmosSoft ("柔化（混合量，最终像素半径）", Vector) = (0, 0, 0, 0)
         [HideInInspector] _SvAtmosFar ("远景附加雾", Float) = 0
+        [HideInInspector] _SvAtmosShadowFog ("薄雾暗部响应", Float) = 0
     }
 
     SubShader
@@ -35,6 +36,7 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
 
         TEXTURE2D_X(_SvBloomTexture);
+        TEXTURE2D_X(_SvExperimentGlowTexture);
         TEXTURE2D_X(_SvDarknessOverlaysTexture);
         TEXTURE2D(_SvRgbLut);
         TEXTURE2D(_SvNoiseTexture);
@@ -44,6 +46,10 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         float4 _SvSourceTexelSize;
         float4 _SvBloomScaleBias;
         float _SvBloomIteration;
+        float _SvExperimentVivid;
+        float4 _SvExperimentGlow; // Display threshold, soft knee, intensity, radius.
+        float4 _SvExperimentGlowTint; // RGB multipliers and maximum additive signal.
+        float _SvExperimentBlurRadius;
 
         float _SvAtmosphereVisibility;
         float4 _SvAtmosphereOutputPixelSize;
@@ -53,6 +59,7 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
             float4 _SvAtmosFog;
             float4 _SvAtmosSoft;
             float _SvAtmosFar;
+            float _SvAtmosShadowFog;
             float _SvBloomEnabled;
             float _SvBloomThreshold;
             float _SvBloomIntensity;
@@ -73,9 +80,17 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
             float2( 0.45605, -0.41069), float2( 0.16156,  0.63224)
         };
         static const float3 LuminanceWeights = float3(0.220, 0.707, 0.071);
+        static const float3 ExperimentLuminanceWeights = float3(0.2126, 0.7152, 0.0722);
+        float _SvHybridHdrHighlights;
 
         float3 EncodeDisplayRgb(float3 linearRgb)
         {
+            // Smooth shoulder in linear space keeps distinction between bright 3D surfaces at the final display boundary.
+            if (_SvHybridHdrHighlights > .5)
+            {
+                float3 excess = max(linearRgb - .75, 0);
+                linearRgb = min(linearRgb, .75) + excess / (1 + 4 * excess);
+            }
             linearRgb = saturate(linearRgb);
             float3 low = linearRgb * 12.92;
             float3 high = 1.055 * pow(linearRgb, 1.0 / 2.4) - 0.055;
@@ -106,11 +121,19 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
             [unroll] for (int i = 0; i < 8; ++i)
             {
                 float2 uv = ClampSourceUv(input.texcoord + BloomSampleOffsets[i] * sampleStep);
-                sum += EncodeDisplayRgb(SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv).rgb);
+                float3 signal = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv).rgb;
+                sum += EncodeDisplayRgb(signal);
+                if (_SvHybridHdrHighlights > .5)
+                    sum += log2(max(signal, 1)) * .22;
             }
 
             float3 bright = max(sum * 0.125 - _SvBloomThreshold, 0.0) * _SvBloomIntensity;
             return float4(bright, 1.0);
+        }
+
+        float PeakChannel(float3 rgb)
+        {
+            return max(rgb.r, max(rgb.g, rgb.b));
         }
 
         float3 AtmosphereToLinear(float3 source)
@@ -166,9 +189,9 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
 
             float3 original = AtmosphereToLinear(source.rgb);
             float3 color = original;
-            // 端点保护只改变雾色和柔化的响应。遮罩边界仍由真实覆盖决定。
-            float tone = smoothstep(0.0, 0.025, max(original.r, max(original.g, original.b))) *
-                (1.0 - smoothstep(0.72, 1.0, dot(original, float3(0.2126, 0.7152, 0.0722))));
+            // 雾允许少量透入暗色。柔化与高光仍沿用原端点响应，遮罩覆盖在前面独立处理。
+            float shadowTone = smoothstep(0.0, 0.025, PeakChannel(original));
+            float highlightTone = 1.0 - smoothstep(0.72, 1.0, dot(original, ExperimentLuminanceWeights));
             if (_SvAtmosSoft.x > 0.0 && _SvAtmosSoft.y > 0.0)
             {
                 float radius = clamp(_SvAtmosSoft.y, 0.0, 12.0);
@@ -180,10 +203,38 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
                 AccumulateAtmosphereTap(uv - float2(delta.x, 0), source.a, sum, weights);
                 AccumulateAtmosphereTap(uv + float2(0, delta.y), source.a, sum, weights);
                 AccumulateAtmosphereTap(uv - float2(0, delta.y), source.a, sum, weights);
-                color = lerp(original, sum / weights, saturate(_SvAtmosSoft.x) * tone);
+                color = lerp(original, sum / weights, saturate(_SvAtmosSoft.x) * (shadowTone * highlightTone));
             }
-            color = lerp(color, _SvAtmosFog.rgb, saturate(_SvAtmosFog.w) * tone);
+            float fogTone = lerp(saturate(_SvAtmosShadowFog), 1.0, shadowTone) * highlightTone;
+            color = lerp(color, _SvAtmosFog.rgb, saturate(_SvAtmosFog.w) * fogTone);
             return float4(AtmosphereFromLinear(color), source.a);
+        }
+
+        float3 ExtractExperimentHighlight(float3 linearRgb)
+        {
+            float3 displayRgb = EncodeDisplayRgb(linearRgb);
+            float level = lerp(dot(displayRgb, ExperimentLuminanceWeights), PeakChannel(displayRgb), 0.65);
+            level += log2(max(PeakChannel(linearRgb), 1.0)) * 0.18;
+
+            float difference = level - _SvExperimentGlow.x;
+            float knee = max(_SvExperimentGlow.y, 1e-4);
+            float shoulder = clamp(difference + knee, 0.0, 2.0 * knee);
+            float excess = max(difference, shoulder * shoulder / (4.0 * knee));
+            return displayRgb * (excess / max(level, 1e-4));
+        }
+
+        float4 ExtractExperimentBloom(Varyings input) : SV_Target
+        {
+            UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+            float3 sum = 0.0;
+            float2 sampleStep = _SvBloomTexelSize.xy * abs(_BlitScaleBias.xy);
+            [unroll] for (int i = 0; i < 8; ++i)
+            {
+                float2 uv = ClampSourceUv(input.texcoord + BloomSampleOffsets[i] * sampleStep);
+                float3 signal = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv).rgb;
+                sum += ExtractExperimentHighlight(signal);
+            }
+            return float4(sum * 0.125, 1.0);
         }
 
         // 泛光 RT 存储原作显示编码域的数值，采样与卷积不做颜色空间转换。
@@ -204,14 +255,18 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
         float4 BlurVertical(Varyings input) : SV_Target
         {
             UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
-            float radius = _SvBloomSize * 0.5 + _SvBloomIteration;
+            float radius = _SvExperimentBlurRadius > 0.0
+                ? _SvExperimentBlurRadius
+                : _SvBloomSize * 0.5 + _SvBloomIteration;
             return BlurBloom(input.texcoord, float2(0.0, radius * _SvSourceTexelSize.y));
         }
 
         float4 BlurHorizontal(Varyings input) : SV_Target
         {
             UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
-            float radius = (_SvBloomSize * 0.5 + _SvBloomIteration) * _SvBloomShape;
+            float radius = _SvExperimentBlurRadius > 0.0
+                ? _SvExperimentBlurRadius
+                : (_SvBloomSize * 0.5 + _SvBloomIteration) * _SvBloomShape;
             return BlurBloom(input.texcoord, float2(radius * _SvSourceTexelSize.x, 0.0));
         }
 
@@ -235,6 +290,34 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
             return lerp(luminance.xxx, curved, _SvWorldSaturation);
         }
 
+        float3 ApplyExperimentVivid(float3 displayRgb)
+        {
+            displayRgb = saturate(displayRgb);
+            float luminance = dot(displayRgb, ExperimentLuminanceWeights);
+            float brightest = PeakChannel(displayRgb);
+            float darkest = min(displayRgb.r, min(displayRgb.g, displayRgb.b));
+            float chroma = brightest - darkest;
+
+            float middleTones = smoothstep(0.035, 0.25, luminance) * (1.0 - smoothstep(0.72, 0.94, luminance));
+            float colorWeight = smoothstep(0.012, 0.095, chroma) * (1.0 - 0.7 * smoothstep(0.35, 0.8, chroma));
+            float gamutRoom = min((1.0 - brightest) / max(brightest - luminance, 1e-4),
+                darkest / max(luminance - darkest, 1e-4));
+            float gain = min(_SvExperimentVivid * middleTones * colorWeight, gamutRoom);
+            return displayRgb + (displayRgb - luminance.xxx) * gain;
+        }
+
+        float3 ApplyExperimentGlow(float3 displayRgb, float2 viewportUv)
+        {
+            float2 bloomUv = viewportUv * _SvBloomScaleBias.xy + _SvBloomScaleBias.zw;
+            float3 extra = SAMPLE_TEXTURE2D_X(_SvExperimentGlowTexture, sampler_LinearClamp, bloomUv).rgb;
+            extra = max(extra * _SvExperimentGlow.z * _SvExperimentGlowTint.rgb, 0.0);
+            extra *= min(1.0, max(_SvExperimentGlowTint.w, 0.0) / max(PeakChannel(extra), 1e-4));
+
+            displayRgb = saturate(displayRgb);
+            float3 headroom = 1.0 - displayRgb;
+            return displayRgb + extra * headroom / max(headroom + extra, 1e-4);
+        }
+
         float4 CompositeGrade(Varyings input) : SV_Target
         {
             UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
@@ -253,6 +336,10 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
                 displayRgb = ApplyRgbCurves(displayRgb);
 
             displayRgb = (displayRgb * _SvBrightness - 0.5) * _SvContrast + 0.5;
+            if (_SvExperimentVivid > 0.0)
+                displayRgb = ApplyExperimentVivid(displayRgb);
+            if (_SvExperimentGlow.z > 0.0)
+                displayRgb = ApplyExperimentGlow(displayRgb, viewportUv);
             return float4(DecodeDisplayRgb(displayRgb), source.a);
         }
         ENDHLSL
@@ -296,6 +383,17 @@ Shader "Hidden/Ossastra/SideView/ComparisonSilksongGrade"
             #pragma fragment CompositeGrade
             ENDHLSL
         }
+
+        Pass
+        {
+            Name "ExtractExperimentBloom"
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment ExtractExperimentBloom
+            ENDHLSL
+        }
+
         Pass
         {
             Name "AtmosphereWorld"

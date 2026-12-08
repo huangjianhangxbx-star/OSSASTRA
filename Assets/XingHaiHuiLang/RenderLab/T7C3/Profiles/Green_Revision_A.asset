@@ -1,0 +1,42 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ee19194e8afadde4c91d3bf3d4fa4378, type: 3}
+  m_Name: Green_Revision_A
+  m_EditorClassIdentifier: 
+  label: Green Revision A
+  description: C3 final material-only candidate; independent copy of verified C2
+    Weight
+  ground: {r: 0.36, g: 0.4, b: 0.32, a: 1}
+  stone: {r: 0.58, g: 0.58, b: 0.47, a: 1}
+  paleStone: {r: 0.76, g: 0.73, b: 0.59, a: 1}
+  wood: {r: 0.35, g: 0.25, b: 0.2, a: 1}
+  vegetation: {r: 0.13, g: 0.4, b: 0.25, a: 1}
+  accent: {r: 0.22, g: 0.71, b: 0.63, a: 1}
+  waterShallow: {r: 0.12, g: 0.51, b: 0.46, a: 1}
+  waterDeep: {r: 0.035, g: 0.19, b: 0.25, a: 1}
+  shadow: {r: 0.22, g: 0.3, b: 0.34, a: 1}
+  highlight: {r: 1, g: 0.97, b: 0.9, a: 1}
+  sun: {r: 0.98, g: 0.95, b: 0.86, a: 1}
+  skyAmbient: {r: 0.19, g: 0.3, b: 0.37, a: 1}
+  horizonAmbient: {r: 0.23, g: 0.28, b: 0.25, a: 1}
+  groundAmbient: {r: 0.11, g: 0.14, b: 0.15, a: 1}
+  zenith: {r: 0.12, g: 0.37, b: 0.67, a: 1}
+  horizon: {r: 0.64, g: 0.76, b: 0.75, a: 1}
+  sunDisk: {r: 1, g: 0.88, b: 0.65, a: 1}
+  airNear: {r: 0.5, g: 0.7, b: 0.8, a: 1}
+  airMid: {r: 0.5, g: 0.67, b: 0.64, a: 1}
+  airFar: {r: 0.63, g: 0.73, b: 0.7, a: 1}
+  exposureOffset: 0
+  contrastOffset: 1
+  saturationOffset: 1
+  temperatureOffset: 0
+  gradeFilter: {r: 1, g: 1, b: 1, a: 1}

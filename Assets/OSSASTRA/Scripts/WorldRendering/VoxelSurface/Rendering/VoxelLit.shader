@@ -142,7 +142,7 @@ HLSLPROGRAM
             // APS Keywords - use include_with_pragmas for Editor/Build dual-mode
             // Editor: shader_feature for faster compilation
             // Build: multi_compile for correct ShaderKeywordFilter control
-            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/APSKeywords.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.core/Runtime/Lighting/AdaptiveProbeSystem/Shaders/APSKeywords.hlsl"
             #include_with_pragmas "Packages/com.unity.render-pipelines.core/ShaderLibrary/FoveatedRenderingKeywords.hlsl"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
 
@@ -307,6 +307,111 @@ Pass
             // Includes
             #include "VoxelSurfaceInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitDepthNormalsPass.hlsl"
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "SideViewHybridSurface"
+            Tags { "LightMode" = "SideViewHybridSurface" }
+            ZTest Equal
+            ZWrite Off
+            Cull [_Cull]
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex HybridSurfaceVertex
+            #pragma fragment HybridSurfaceFragment
+            #pragma shader_feature_local_fragment _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile_fragment _ LOD_FADE_CROSSFADE
+            #pragma multi_compile_instancing
+            #include "VoxelSurfaceInput.hlsl"
+            #if defined(LOD_FADE_CROSSFADE)
+                #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/LODCrossFade.hlsl"
+            #endif
+
+            float4x4 _SvHybridWorldToMap;
+            float4 _SvHybridSurfacePolicy;
+            float4 _SvHybridAirDepth;
+            float4 _SvHybridGroundReveal;
+            float2 _SvHybridGroundStyle;
+            float4 _SvHybridDigBounds;
+            float2 _SvHybridDigStyle;
+            TEXTURE2D(_SvHybridDigReveal);
+
+            struct HybridSurfaceAttributes
+            {
+                float4 positionOS : POSITION;
+                float2 uv : TEXCOORD0;
+                float3 normalOS : NORMAL;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct HybridSurfaceVaryings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 mapPosition : TEXCOORD0;
+                float2 uv : TEXCOORD1;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            HybridSurfaceVaryings HybridSurfaceVertex(HybridSurfaceAttributes input)
+            {
+                HybridSurfaceVaryings output = (HybridSurfaceVaryings)0;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
+                VertexPositionInputs position = GetVertexPositionInputs(input.positionOS.xyz);
+                output.positionCS = position.positionCS;
+                output.mapPosition = mul(_SvHybridWorldToMap, float4(position.positionWS, 1)).xyz;
+                // A side or top face is exactly on an integer grid line. Select its own solid cell, inset along the local normal.
+                float3 worldNormal = TransformObjectToWorldNormal(input.normalOS);
+                output.mapPosition.xy -= mul((float3x3)_SvHybridWorldToMap, worldNormal).xy * .0005;
+                output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
+                return output;
+            }
+
+            float ExcavatedReveal(float2 mapPosition)
+            {
+                float2 index = floor(mapPosition) - _SvHybridDigBounds.xy;
+                if (any(index < 0) || any(index >= _SvHybridDigBounds.zw)) return 0;
+                uint packed = (uint)round(LOAD_TEXTURE2D(_SvHybridDigReveal, (int2)index).r * 255);
+                uint depth = packed & 15u;
+                if (depth == 0u) return 0;
+
+                // The first solid cell is exposed and the next fades along the nearest reachable face.
+                float2 local = frac(mapPosition);
+                float intoCell = 1;
+                if ((packed & 16u) != 0u) intoCell = min(intoCell, local.x);
+                if ((packed & 32u) != 0u) intoCell = min(intoCell, 1 - local.x);
+                if ((packed & 64u) != 0u) intoCell = min(intoCell, local.y);
+                if ((packed & 128u) != 0u) intoCell = min(intoCell, 1 - local.y);
+                float distance = depth - 1u + intoCell;
+                return 1 - smoothstep(_SvHybridDigStyle.x - _SvHybridDigStyle.y, _SvHybridDigStyle.x, distance);
+            }
+
+            float4 HybridSurfaceFragment(HybridSurfaceVaryings input) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                #if defined(_ALPHATEST_ON)
+                    Alpha(SampleAlbedoAlpha(input.uv, TEXTURE2D_ARGS(_BaseMap, sampler_BaseMap)).a, _BaseColor, _Cutoff);
+                #endif
+                #if defined(LOD_FADE_CROSSFADE)
+                    LODFadeCrossFade(input.positionCS);
+                #endif
+
+                float hidden = 0;
+                if (_SvHybridSurfacePolicy.z > 0)
+                {
+                    float2 boundsDistance = max(_SvHybridGroundReveal.xy - input.mapPosition.xy,
+                        input.mapPosition.xy - _SvHybridGroundReveal.zw);
+                    float outside = max(boundsDistance.x, boundsDistance.y);
+                    float authored = _SvHybridGroundStyle.y * (1 - smoothstep(0, _SvHybridGroundStyle.x, outside));
+                    hidden = 1 - max(authored, ExcavatedReveal(input.mapPosition.xy));
+                }
+                float air = _SvHybridSurfacePolicy.y * smoothstep(_SvHybridAirDepth.x, _SvHybridAirDepth.y, input.mapPosition.z);
+                // Participation, air, black-core coverage, and the logical depth category.
+                return float4(_SvHybridSurfacePolicy.x, air, hidden, _SvHybridSurfacePolicy.w);
+            }
             ENDHLSL
         }
 }

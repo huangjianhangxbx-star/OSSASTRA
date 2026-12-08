@@ -1,0 +1,132 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e1696ed2f4fe43b4aa1a93ac50432b92, type: 3}
+  m_Name: "\u5730\u5F62-\u9ED1\u77F3\u7816"
+  m_EditorClassIdentifier: 
+  requirementReferences: []
+  shapeRules:
+  - slot: 2
+    art: {fileID: 0}
+    start: 0
+    end: 1
+    anchor: 0.48
+    span: 1
+    spacing: 0
+    overlap: 0.03
+    offset: 0
+    minLength: 0.25
+    weight: 1
+    size: {x: 0, y: 0}
+    flip: 0
+    rotate: 0
+    placement: 0
+  - slot: 6
+    art: {fileID: 0}
+    start: 0
+    end: 1
+    anchor: 0.48
+    span: 1
+    spacing: 0
+    overlap: 0.03
+    offset: 0
+    minLength: 0.25
+    weight: 1
+    size: {x: 0, y: 0}
+    flip: 0
+    rotate: 0
+    placement: 0
+  - slot: 8
+    art: {fileID: 0}
+    start: 0
+    end: 1
+    anchor: 0.48
+    span: 1
+    spacing: 0
+    overlap: 0.03
+    offset: 0
+    minLength: 0.25
+    weight: 1
+    size: {x: 0, y: 0}
+    flip: 0
+    rotate: 0
+    placement: 0
+  - slot: 0
+    art: {fileID: 5291928721263432655}
+    start: 0
+    end: 1
+    anchor: 0.48
+    span: 1
+    spacing: 0
+    overlap: 0.03
+    offset: 0
+    minLength: 0.25
+    weight: 1
+    size: {x: 0, y: 0}
+    flip: 0
+    rotate: 0
+    placement: 0
+  platformRule: {fileID: 11400000, guid: 2dd94721f29ba8f47b6e3f283b6ce285, type: 2}
+  platformSeams:
+  - art: {fileID: 11400000, guid: 09c5220a2dabc29418487fa20bc300cb, type: 2}
+    role: 1
+    leftInset: 0
+    rightInset: 0
+    surfaceDepth: 4
+  - art: {fileID: 11400000, guid: 4ad236b4b75e30c4e80a855c553ed0e7, type: 2}
+    role: 1
+    leftInset: 0
+    rightInset: 0
+    surfaceDepth: 0
+  leftVariants: []
+  rightVariants: []
+  platformLeft: {fileID: 11400000, guid: 8e8b06758b45c264d8eb110173a8a3db, type: 2}
+  platformMiddle:
+  - {fileID: 11400000, guid: 09c5220a2dabc29418487fa20bc300cb, type: 2}
+  - {fileID: 11400000, guid: 4ad236b4b75e30c4e80a855c553ed0e7, type: 2}
+  platformRight: {fileID: 11400000, guid: 9c245bf30bd5e6f4aa9cc932d0502e97, type: 2}
+  items:
+  - {fileID: 11400000, guid: 9c245bf30bd5e6f4aa9cc932d0502e97, type: 2}
+  - {fileID: 11400000, guid: 09c5220a2dabc29418487fa20bc300cb, type: 2}
+  - {fileID: 11400000, guid: 4ad236b4b75e30c4e80a855c553ed0e7, type: 2}
+  - {fileID: 11400000, guid: 8e8b06758b45c264d8eb110173a8a3db, type: 2}
+  - {fileID: 5291928721263432655}
+  families: []
+  layerDefaults: []
+--- !u!114 &5291928721263432655
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fc43627d1c6e853478dd5e5726c51c72, type: 3}
+  m_Name: "\u5730\u56FE-\u9ED1\u7816\u586B\u5145"
+  m_EditorClassIdentifier: 
+  theme: "\u9879\u76EE\u539F\u521B"
+  purpose: "\u5F85\u6838"
+  origin: "Assets/OSSASTRA/RealGameResource/Audio/RealBGMSource/MAP/\u5730\u56FE\u8D44\u4EA7/\u5730\u56FE-\u9ED1\u7816\u586B\u5145.png"
+  sprite: {fileID: 21300000, guid: 53fa119cb2d9e614ab08b786a2e8cc81, type: 3}
+  texture: {fileID: 0}
+  crop:
+    serializedVersion: 2
+    x: 0
+    y: 0
+    width: 0
+    height: 0
+  meshPrefab: {fileID: 0}
+  meshSize: {x: 1, y: 1, z: 1}
+  meshPivot: {x: 0.5, y: 0.5, z: 0.5}
+  meshAtmosphere: 1
+  stampSize: {x: 0, y: 0}
+  stampSizeUnit: 0

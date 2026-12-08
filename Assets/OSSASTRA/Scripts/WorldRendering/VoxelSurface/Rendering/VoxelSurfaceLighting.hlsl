@@ -13,6 +13,7 @@
 // 相机上下文由已有渲染特性按本帧剔除结果显式上传；valid默认0使缺少适配时精确保留C。
 // 索引不是作者配置：Forward先解析per-object索引，Clustered使用URP直接索引。
 float _VoxelKeyLightValid, _VoxelFillLightValid, _VoxelFillLightIndex;
+int _SvHybridVoxelDiagnostic;
 
 struct VoxelLightingContributions
 {
@@ -24,6 +25,11 @@ struct VoxelLightingContributions
 float VoxelFiniteControl(float value, float fallback)
 {
     return (asuint(value) & 0x7f800000u) == 0x7f800000u ? fallback : value;
+}
+
+int VoxelSurfaceDiagnostic()
+{
+    return _SvHybridVoxelDiagnostic > 0 ? _SvHybridVoxelDiagnostic : (int)round(VoxelFiniteControl(_VoxelDiagnostic, 0));
 }
 
 // 亮面只放大已有主光漫反射；0精确回到C。主光身份不成立时不能把备用补光当太阳。
@@ -350,7 +356,7 @@ half4 VoxelUniversalFragmentPBR(InputData inputData, SurfaceData surfaceData)
         gi.specular *= specularScale; main.specular *= specularScale; additional.specular *= specularScale;
     }
 
-    int diagnostic = (int)round(VoxelFiniteControl(_VoxelDiagnostic, 0));
+    int diagnostic = VoxelSurfaceDiagnostic();
     if (diagnostic == 1) return half4(surfaceData.albedo, surfaceData.alpha);
     if (diagnostic == 2) return half4(inputData.normalWS * .5h + .5h, surfaceData.alpha);
     if (diagnostic == 3) return half4(main.diffuse, surfaceData.alpha);

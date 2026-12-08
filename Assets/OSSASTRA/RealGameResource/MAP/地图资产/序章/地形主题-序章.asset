@@ -1,0 +1,207 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: bfddf4310bcea3f4b9900a4b4f457912, type: 3}
+  m_Name: "\u5730\u5F62\u4E3B\u9898-\u5E8F\u7AE0"
+  m_EditorClassIdentifier: 
+  terrainBrushes:
+  - {fileID: 11400000, guid: c15edd1ee4c234f4a9f7504594cf73f3, type: 2}
+  decorBrushes:
+  - {fileID: 11400000, guid: ae60530b0d257d448be27d1429acdec7, type: 2}
+  - {fileID: 11400000, guid: d3248e9141699574da5e9d3a1e1b4908, type: 2}
+  layerPresets:
+  - kind: 0
+    id: terrain:Far
+    label: "\u8FDC\u666F\u5E95\u5C42"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -62
+    parallax: 0
+    light: 0.2739
+    spaceMode: 2
+    localDepth: 12
+    focusGroup: 1
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 1
+    id: terrain:Middle
+    label: "\u4E2D\u666F\u7ED3\u6784"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -48
+    parallax: 0.02
+    light: 0.45
+    spaceMode: 2
+    localDepth: 5
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 2
+    id: terrain:Near
+    label: "\u8FD1\u80CC\u666F\u5899"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -35
+    parallax: 0
+    light: 0.55
+    spaceMode: 2
+    localDepth: 3
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 3
+    id: terrain:Body
+    label: "\u5730\u5F62\u4E3B\u4F53"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -24
+    parallax: 0
+    light: 0
+    spaceMode: 1
+    localDepth: 0
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 4
+    id: terrain:Border
+    label: "\u8F6E\u5ED3\u9970\u8FB9"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -22
+    parallax: 0
+    light: 1
+    spaceMode: 1
+    localDepth: 0
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 5
+    id: terrain:Decor
+    label: "\u9644\u7740\u88C5\u9970"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -20
+    parallax: 0
+    light: 0.85
+    spaceMode: 1
+    localDepth: 0
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 6
+    id: terrain:Foreground
+    label: "\u524D\u666F\u906E\u6321"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: 12
+    parallax: 0
+    light: 0.8
+    spaceMode: 1
+    localDepth: 0
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 7
+    id: terrain:Atmosphere
+    label: "\u6C14\u6C1B"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: 14
+    parallax: 0
+    light: 0
+    spaceMode: 1
+    localDepth: 0
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 8
+    id: decor:rear
+    label: "\u77F3\u540E\u4FEE\u9970"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -28
+    parallax: 0
+    light: 0.85
+    spaceMode: 2
+    localDepth: 0.65
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 9
+    id: decor:front
+    label: "\u77F3\u524D\u4FEE\u9970"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: -18
+    parallax: 0
+    light: 0.85
+    spaceMode: 2
+    localDepth: -0.45
+    focusGroup: 0
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1
+  - kind: 6
+    id: depth:canopy
+    label: "\u8FD1\u955C\u5782\u6839"
+    visible: 1
+    locked: 0
+    solo: 0
+    order: 17
+    parallax: 0
+    light: 0.38
+    spaceMode: 2
+    localDepth: -6
+    focusGroup: 2
+    library: {fileID: 0}
+    art: {fileID: 0}
+    presentation: 0
+    meshRules: []
+    meshAtmosphere: 1

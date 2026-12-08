@@ -34,6 +34,7 @@ namespace Ossastra.Characters.Rendering
         private readonly List<SpriteRenderer> releasedSprites = new List<SpriteRenderer>();
         private readonly Dictionary<SpriteRenderer, SpriteUprightDepthMaterialBinding> weaponSpriteBindings =
             new Dictionary<SpriteRenderer, SpriteUprightDepthMaterialBinding>();
+        private readonly SideViewSpineSampling sideViewSampling = new SideViewSpineSampling();
         private Transform actor;
         private CharacterEquipmentSpineView equipment;
         private CharacterEquipmentView spriteEquipment;
@@ -45,6 +46,8 @@ namespace Ossastra.Characters.Rendering
         private static readonly int Foot = Shader.PropertyToID("_VisualDepthFoot");
         private static readonly int Normal = Shader.PropertyToID("_VisualDepthNormal");
         private static readonly int Enabled = Shader.PropertyToID("_VisualDepthEnabled");
+        private const string SideViewSpineShader = "Ossastra/Characters/SideViewSpine";
+        private static readonly int MainTex = Shader.PropertyToID("_MainTex");
 
         public string LastResult { get; private set; } = "未初始化";
         public int BoundSourceCount => sources.Count;
@@ -61,6 +64,9 @@ namespace Ossastra.Characters.Rendering
         public int OwnedCoverageMaterialCount
         { get { int count=0; for(int i=0;i<sources.Count;++i)count+=sources[i].coverage.OwnedMaterialCount;return count; } }
         public Camera PreparedCamera => prepared ? gameplayCamera : null;
+        internal string SideViewSamplingStatus => !sideViewSampling.Enabled ? "原始采样" :
+            sideViewSampling.ActiveCount == 0 ? "原始采样 · 当前图集尚未就绪或不兼容" :
+            $"候选 A · 三线性 {sideViewSampling.ActiveCount} 页 · LOD {sideViewSampling.Bias:0.##}";
         public bool OwnsRenderer(Renderer renderer)
         { for(int i=0;i<sources.Count;++i)if(sources[i].coverage.OwnsRenderer(renderer))return true;return false; }
 
@@ -112,6 +118,15 @@ namespace Ossastra.Characters.Rendering
         }
 
         private Shader SelectedSpriteShader => sideViewAceSprite != null ? sideViewAceSprite : spriteDepthShader;
+
+        internal void SetSideViewSampling(bool enable, float lodBias)
+        {
+            enable &= sideViewTransparent;
+            if (sideViewSampling.Enabled == enable && (!enable || sideViewSampling.Bias == lodBias)) return;
+            sideViewSampling.Configure(enable, lodBias);
+            SetCameraMode(renderingCameras.Count == 0 ? null : renderingCameras[renderingCameras.Count - 1]);
+            if (!enable) sideViewSampling.Clear();
+        }
 
         public void Prepare(Camera camera)
         {
@@ -291,6 +306,9 @@ namespace Ossastra.Characters.Rendering
         {
             if (source == null || source.shader == null) return null;
             string name = source.shader.name;
+            // 同一张 Spine 源材质可直接配置横版法线，运行时仍进入现有材质托管。
+            if (sideViewTransparent && name == SideViewSpineShader)
+                return sideViewAceSpine != null ? sideViewAceSpine : source.shader;
             if (sideViewAceSpine != null && (name == "Ossastra/MapResearch/DepthPlane" ||
                 name == "Spine/Skeleton" || TryPmaSlotBlend(name, out _, out _)))
                 return sideViewAceSpine;
@@ -436,13 +454,26 @@ namespace Ossastra.Characters.Rendering
             active &= normal.sqrMagnitude > .000001f;
             if (active) normal.Normalize();
             var foot = actor == null ? Vector3.zero : actor.position;
+            bool sample = active && sideViewSampling.Enabled;
+            if (sample) sideViewSampling.Begin();
             for (int i = 0; i < sources.Count; ++i)
                 for (int j = 0; j < sources[i].entries.Count; ++j)
                 {
-                    var variant = sources[i].entries[j].variant;
+                    var entry = sources[i].entries[j];
+                    var variant = entry.variant;
                     if (variant == null) continue;
+                    if (entry.samplingBound || sample && sources[i].source == bodySkeleton &&
+                        entry.effective != null && entry.effective.HasProperty(MainTex) &&
+                        variant.shader.name == SideViewSpineShader)
+                    {
+                        var original = entry.effective == null ? null : entry.effective.GetTexture(MainTex);
+                        var selected = sample ? sideViewSampling.Resolve(original) : original;
+                        if (variant.GetTexture(MainTex) != selected) variant.SetTexture(MainTex, selected);
+                        entry.samplingBound = selected != original;
+                    }
                     variant.SetVector(Foot, foot); variant.SetVector(Normal, normal); variant.SetFloat(Enabled, active ? 1 : 0);
                 }
+            if (sample) sideViewSampling.End();
             spriteBinding.SetCameraMode(active,foot,normal);
             foreach (var binding in weaponSpriteBindings.Values) binding.SetCameraMode(active, foot, normal);
             for(int i=0;i<sources.Count;++i)
@@ -463,6 +494,8 @@ namespace Ossastra.Characters.Rendering
             renderingCameras.Clear();
             for (int i = sources.Count - 1; i >= 0; --i) Release(sources[i]);
             sources.Clear();
+            sideViewSampling.Configure(false, 0);
+            sideViewSampling.Clear();
             spriteBinding.Suspend();
             foreach (var binding in weaponSpriteBindings.Values) binding.Dispose();
             weaponSpriteBindings.Clear();
@@ -541,7 +574,7 @@ namespace Ossastra.Characters.Rendering
         {
             public Material original, effective, prior, variant;
             public Shader sourceShader;
-            public bool hadPrior;
+            public bool hadPrior, samplingBound;
         }
     }
 }

@@ -323,8 +323,28 @@ namespace Ossastra.Characters
             get { var gear=equipment!=null?equipment:GetComponent<CharacterEquipment>();var actions=gear?.RightDefinition?.actions;
                 return actions!=null&&actions.Length>0?actions:characterDefinition?.basicAttacks; }
         }
+#if UNITY_EDITOR
+        internal void PoseEditorPreview()
+        {
+            ApplyDefaultSortingLayer();
+            if (!(view is ICharacterPresentation previewView)) return;
+            viewSpace = GetComponent<CharacterViewSpaceAdapter>();
+            if (viewSpace) viewSpace.Initialize(transform);
+            DataBus = new CharacterDataBus(actorId, input, movement, orientation, new BasicActionRuntime(actorId), authority, viewSpace);
+            if (previewView.Initialize(DataBus)) previewView.Present();
+        }
+#endif
+        private void ApplyDefaultSortingLayer()
+        {
+            foreach (var renderer in GetComponentsInChildren<Renderer>(true))
+                if (renderer.sortingLayerID == 0) renderer.sortingLayerName = "角色与交互物";
+            foreach (var group in GetComponentsInChildren<UnityEngine.Rendering.SortingGroup>(true))
+                if (group.sortingLayerID == 0) group.sortingLayerName = "角色与交互物";
+        }
+
         private void Awake()
         {
+            ApplyDefaultSortingLayer();
             if (viewCamera == null) viewCamera = Camera.main;
             if (viewSpace == null) viewSpace = GetComponent<CharacterViewSpaceAdapter>();
             if (viewSpace != null) viewSpace.Initialize(transform);

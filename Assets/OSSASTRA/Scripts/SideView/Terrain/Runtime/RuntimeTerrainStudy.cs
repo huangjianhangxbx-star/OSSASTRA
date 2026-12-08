@@ -1,8 +1,10 @@
-/* 编辑器试玩用地形实验。以原工坊的占位和解算生成临时画片与 3D 碰撞，作者地图始终只读。 */
+/* 使用原工坊占格运行正式地块改造，并保留关闭改造时的旧缺口研究入口。 */
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Ossastra.SideView.TerrainLab;
+using Ossastra.WorldRendering.SideView;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -16,6 +18,7 @@ namespace Ossastra.SideView.TerrainWorkshop
         public Vector2Int gateMin = new Vector2Int(12, -1);
         public Vector2Int gateMax = new Vector2Int(14, 0);
         public bool showControls = true;
+        public LayerMask placementObstacleLayers;
 
         private TerrainGrid grid;
         private TerrainTile[] initialTiles;
@@ -25,19 +28,105 @@ namespace Ossastra.SideView.TerrainWorkshop
         private readonly List<(BoxCollider collider, bool wasEnabled)> bakedColliders =
             new List<(BoxCollider, bool)>();
         private GameObject output;
+        private SideViewComparisonCardCatalog catalog;
         private readonly List<Material> generatedMaterials = new List<Material>();
+        private TerrainMutationOutput mutationOutput;
+        private TerrainSolution researchSolution;
 
-        public TerrainSolution CurrentSolution { get; private set; }
-        public Transform CurrentOutput => output == null ? null : output.transform;
+        public TerrainModificationState State { get; private set; }
+        public TerrainSolution CurrentSolution => mutationOutput?.Solution ?? researchSolution;
+        public Transform CurrentOutput => mutationOutput?.Root ?? (output == null ? null : output.transform);
         public string Status { get; private set; } = "等待进入 Play";
-        public int CellCount => grid?.Count ?? 0;
+        public int CellCount => State?.Snapshot.Current.Count ?? grid?.Count ?? 0;
+        public int RebuiltCards => mutationOutput?.RebuiltCards ?? 0;
+        public int RebuiltModelChunks => mutationOutput?.RebuiltModelChunks ?? 0;
+        public int RebuiltColliders => mutationOutput?.RebuiltColliders ?? 0;
+        public float LastPublishMilliseconds => mutationOutput?.LastPublishMilliseconds ?? 0;
 
         private void Start()
         {
+            if (workshop == null) workshop = GetComponent<TerrainWorkshopRoot>();
+            if (workshop?.map?.modification?.enabled == true)
+            {
+                if (PrepareModification())
+                {
+                    PublishModification(State.Snapshot);
+                    if (File.Exists(State.SampleSavePath)) LoadModification();
+                }
+                return;
+            }
             if (Prepare() && bakedColliders.Count == 0) Commit(grid);
         }
 
-        public bool Occupied(TerrainPoint point) => grid != null && grid.TryGetKit(point, out _);
+        private void OnEnable()
+        {
+            if (State != null && PrepareModification()) PublishModification(State.Snapshot);
+        }
+
+        private bool PrepareModification()
+        {
+            if (!Application.isPlaying || !isActiveAndEnabled || workshop?.map?.modification?.enabled != true) return false;
+            mutationOutput ??= new TerrainMutationOutput(workshop, this);
+            State ??= new TerrainModificationState(workshop.map, PublishModification, id => TerrainProtectionAnchor.Resolve(workshop, id));
+            if (!State.CanModify)
+            {
+                Status = "请为作者地图启用地块改造并保存稳定身份。";
+                return false;
+            }
+            return true;
+        }
+
+        private bool PublishModification(TerrainModificationSnapshot snapshot)
+        {
+            if (mutationOutput == null || !isActiveAndEnabled) return false;
+            bool published = mutationOutput.Publish(snapshot, workshop.map.modification.interior);
+            Status = published ? $"实体 {snapshot.Current.Count} 格 · 改造 {snapshot.Changed.Count} 格"
+                : "地块改造未提交。 " + mutationOutput.Error;
+            return published;
+        }
+
+        public TerrainStorageResult SaveModification() =>
+            ApplyStorage(state => state.Save(state.SampleSavePath));
+
+        public TerrainStorageResult LoadModification() =>
+            ApplyStorage(state => state.Load(state.SampleSavePath, PlacementAccess));
+
+        public TerrainStorageResult ResetModification() => ApplyStorage(state =>
+        {
+            var reset = state.Reset(PlacementAccess);
+            if (!reset.Success || !File.Exists(state.SampleSavePath)) return reset;
+            var saved = state.Save(state.SampleSavePath);
+            return saved.Success
+                ? new TerrainStorageResult(TerrainModifyReason.Allowed, "已恢复作者地形并更新试玩存档。")
+                : new TerrainStorageResult(saved.Reason, "已恢复本次试玩的作者地形。 " + saved.Detail);
+        });
+
+        private TerrainStorageResult ApplyStorage(Func<TerrainModificationState, TerrainStorageResult> apply)
+        {
+            if (!isActiveAndEnabled || State == null) return new TerrainStorageResult(TerrainModifyReason.Disabled);
+            var result = apply(State);
+            Status = result.Detail;
+            return result;
+        }
+
+        private TerrainModifyReason PlacementAccess(TerrainPoint point) =>
+            BlocksPlacement(point) ? TerrainModifyReason.ActorOverlap : TerrainModifyReason.Allowed;
+
+        public bool BlocksPlacement(TerrainPoint point)
+        {
+            var root = workshop.transform;
+            float cell = TerrainScale.Cell(workshop.map);
+            float depth = Mathf.Max(.2f, workshop.map.collisionDepth);
+            var scale = root.lossyScale;
+            var half = Vector3.Scale(new Vector3(cell * .499f, cell * .499f, depth * .499f),
+                new Vector3(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
+            Physics.SyncTransforms();
+            return Physics.OverlapBox(root.TransformPoint((point.x + .5f) * cell, (point.y + .5f) * cell, 0),
+                    half, root.rotation, Physics.AllLayers, QueryTriggerInteraction.Ignore)
+                .Any(hit => hit is CharacterController || (placementObstacleLayers.value & (1 << hit.gameObject.layer)) != 0);
+        }
+
+        public bool Occupied(TerrainPoint point) => (State?.Snapshot.Current ?? grid)?.TryGetKit(point, out _) == true;
 
         public bool Dig()
         {
@@ -79,7 +168,7 @@ namespace Ossastra.SideView.TerrainWorkshop
             ReleaseOutput();
             SetBakedEnabled(true);
             grid = original;
-            CurrentSolution = solution;
+            researchSolution = solution;
             Physics.SyncTransforms();
             Report();
             return true;
@@ -95,6 +184,7 @@ namespace Ossastra.SideView.TerrainWorkshop
                 Status = "缺少工坊地图。";
                 return false;
             }
+            if (workshop.map.modification?.enabled == true) return false;
 
             initialTiles = workshop.map.Read().Tiles.ToArray();
             gate = initialTiles.Where(tile =>
@@ -106,7 +196,9 @@ namespace Ossastra.SideView.TerrainWorkshop
                 return false;
             }
             grid = new TerrainGrid(initialTiles);
-            CurrentSolution = TerrainAssembly.Solve(workshop.map, grid);
+            researchSolution = TerrainAssembly.Solve(workshop.map, grid);
+            catalog = workshop.gameObject.scene.GetRootGameObjects()
+                .SelectMany(go => go.GetComponentsInChildren<SideViewComparisonCardCatalog>(true)).FirstOrDefault();
 
             var baked = workshop.transform.Find(BakedOutputName);
             if (baked != null)
@@ -128,28 +220,30 @@ namespace Ossastra.SideView.TerrainWorkshop
         {
             var map = workshop.map;
             var materials = new List<Material>();
+            var cards = new List<SideViewComparisonCardCatalog.Entry>();
             var staged = new GameObject("运行时地形");
             staged.SetActive(false);
             staged.transform.SetParent(workshop.transform, false);
             try
             {
                 var solution = TerrainAssembly.Solve(map, draft);
-                var parts = solution.Parts.Where(part => part.Layer == TerrainLayerKind.Body ||
-                    part.Layer == TerrainLayerKind.Border || part.Layer == TerrainLayerKind.Decor);
-                foreach (var group in parts.GroupBy(part => (layer: part.Layer, order: SortOrder(map, part),
-                    texture: part.Art == null ? null : part.Art.Image, tint: part.Tint)))
+                foreach (var group in Collect(map, solution))
                 {
                     var child = AddChild(staged.transform, group.Key.layer.ToString());
                     var patch = child.AddComponent<NgTerrainPatch>();
                     patch.SetQuads(group.Select(part =>
-                        new NgTerrainPatch.Quad(part.A, part.B, part.C, part.D, part.FlipX, part.FlipY) { uv = part.UV }).ToArray());
+                        new NgTerrainPatch.Quad(part.A, part.B, part.C, part.D, part.FlipX, part.FlipY)
+                            { uv = part.UV, fadeVertices = part.FadeVertices }).ToArray());
                     var renderer = child.GetComponent<MeshRenderer>();
                     var material = CreateSurface(group.Key.texture, group.Key.tint);
                     materials.Add(material);
                     renderer.sharedMaterial = material;
-                    renderer.sortingOrder = group.Key.order;
+                    renderer.sortingLayerName = TerrainLayer.SortingName(group.Key.layer);
+                renderer.sortingOrder = group.Key.order;
                     renderer.shadowCastingMode = ShadowCastingMode.Off;
                     renderer.receiveShadows = false;
+                    child.AddComponent<TerrainWorkshopCardPolicy>().Configure(0, group.Key.light, default, group.Key.groupId, group.Key.layerId);
+                    if (catalog != null) cards.Add(TerrainWorkshopCardPolicy.Describe(group.Key.layer, group.Key.light, renderer));
                 }
                 var collision = AddChild(staged.transform, "3D 碰撞");
                 float cell = Mathf.Max(.05f, map.cellSize);
@@ -168,9 +262,10 @@ namespace Ossastra.SideView.TerrainWorkshop
                 SetBakedEnabled(false);
                 ReleaseOutput();
                 output = staged;
+                if (catalog != null) catalog.SetRuntimeCards(this, cards.ToArray());
                 generatedMaterials.AddRange(materials);
                 grid = draft;
-                CurrentSolution = solution;
+                researchSolution = solution;
                 Physics.SyncTransforms();
                 Report();
                 return true;
@@ -197,6 +292,15 @@ namespace Ossastra.SideView.TerrainWorkshop
             return cells.Any(tile => Physics.OverlapBox(root.TransformPoint((tile.point.x + .5f) * cell,
                 (tile.point.y + .5f) * cell, 0), half, root.rotation, Physics.AllLayers, QueryTriggerInteraction.Ignore)
                 .Any(hit => hit is CharacterController));
+        }
+
+        private static IEnumerable<IGrouping<(TerrainLayerKind layer, string layerId, string groupId,
+            int order, float light, Texture2D texture, Color tint), TerrainPart>> Collect(TerrainMap map, TerrainSolution solution)
+        {
+            var parts = solution.Parts.Where(p => p.Layer == TerrainLayerKind.Body ||
+                p.Layer == TerrainLayerKind.Border || p.Layer == TerrainLayerKind.Decor || TerrainMap.IsDecorSide(p.Layer));
+            return parts.GroupBy(p => (p.Layer, p.LayerId ?? TerrainMap.DefaultLayerId(p.Layer), p.DecorGroup?.id,
+                p.SortOrder(map), p.Light(map), p.Art == null ? null : p.Art.Image, p.Tint));
         }
 
         private Material CreateSurface(Texture2D texture, Color tint)
@@ -228,13 +332,9 @@ namespace Ossastra.SideView.TerrainWorkshop
         private static bool IsTerrainCard(string label) =>
             label.StartsWith("画片 Body ", StringComparison.Ordinal) ||
             label.StartsWith("画片 Border ", StringComparison.Ordinal) ||
-            label.StartsWith("画片 Decor ", StringComparison.Ordinal);
-
-        private static int SortOrder(TerrainMap map, TerrainPart part)
-        {
-            int order = map.Layer(part.Layer)?.order ?? 0;
-            return part.Slot == TerrainSlot.Convex || part.Slot == TerrainSlot.Concave ? order + 1 : order;
-        }
+            label.StartsWith("画片 Decor ", StringComparison.Ordinal) ||
+            label.StartsWith("画片 RearDecor ", StringComparison.Ordinal) ||
+            label.StartsWith("画片 FrontDecor ", StringComparison.Ordinal);
 
         private void SetBakedEnabled(bool value)
         {
@@ -246,6 +346,7 @@ namespace Ossastra.SideView.TerrainWorkshop
 
         private void ReleaseOutput()
         {
+            if (catalog != null) catalog.SetRuntimeCards(this, null);
             if (output != null)
             {
                 output.SetActive(false);
@@ -264,7 +365,7 @@ namespace Ossastra.SideView.TerrainWorkshop
 
         private void OnGUI()
         {
-            if (!Application.isPlaying || !showControls) return;
+            if (!Application.isPlaying || !showControls || State != null) return;
             GUILayout.BeginArea(new Rect(Mathf.Max(8, (Screen.width - 360) * .5f),
                 Mathf.Max(8, Screen.height - 151), 360, 63), GUI.skin.box);
             GUILayout.Label(Status);
@@ -278,13 +379,15 @@ namespace Ossastra.SideView.TerrainWorkshop
 
         private void OnDisable()
         {
+            mutationOutput?.Dispose();
+            mutationOutput = null;
             if (grid == null) return;
             ReleaseOutput();
             SetBakedEnabled(true);
             bakedCards.Clear();
             bakedColliders.Clear();
             grid = null;
-            CurrentSolution = null;
+            researchSolution = null;
         }
     }
 }

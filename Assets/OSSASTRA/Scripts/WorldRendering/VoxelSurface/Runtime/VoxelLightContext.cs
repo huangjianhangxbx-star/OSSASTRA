@@ -1,6 +1,6 @@
 /* 功能：把显式登记的主方向光/补光实例映射到本相机实际URP灯光上传序号，供体素材质区分贡献。
  * 边界：不新增Pass/相机/资源，不遍历场景，不改灯或RenderingLayer；未知方向光、点灯和逐顶点聚合不冒充登记补光。
- * 时序：既有RoomMaskRendererFeature在AddRenderPasses首部Publish；这在普通几何和许可重绘之前共用同一剔除结果。
+ * 时序：RendererFeature 在 AddRenderPasses 发布，普通几何和许可重绘共用同一剔除结果。
  * 生命周期：Comparison显式Register/Unregister；相机begin归零、end只归还自身scope。嵌套相机结束恢复外层上下文。
  * 上游合同：本机URP14 ForwardLights按visibleLights顺序跳过main上传额外灯；Forward的逐物体索引由Shader另行转换。
  */
@@ -24,22 +24,25 @@ namespace Ossastra.WorldRendering.VoxelSurface
         sealed class CameraScope
         {
             internal Camera Camera;
-            internal VoxelSurfaceComparison Owner;
+            internal Behaviour Owner;
             internal Resolution Value = new Resolution(false, -1);
+            internal int Diagnostic;
         }
 
         static readonly Dictionary<int, VoxelSurfaceComparison> owners = new Dictionary<int, VoxelSurfaceComparison>();
+        static readonly Dictionary<int, Behaviour> nativeOwners = new Dictionary<int, Behaviour>();
         static readonly List<int> remove = new List<int>();
         static readonly List<CameraScope> scopes = new List<CameraScope>();
         static readonly int keyValidId = Shader.PropertyToID("_VoxelKeyLightValid");
         static readonly int fillValidId = Shader.PropertyToID("_VoxelFillLightValid");
         static readonly int fillIndexId = Shader.PropertyToID("_VoxelFillLightIndex");
+        static readonly int diagnosticId = Shader.PropertyToID("_SvHybridVoxelDiagnostic");
         static bool subscribed;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetStatics()
         {
-            Unsubscribe(); owners.Clear(); remove.Clear(); scopes.Clear(); Write(new Resolution(false, -1));
+            Unsubscribe(); owners.Clear(); nativeOwners.Clear(); remove.Clear(); scopes.Clear(); Write(new Resolution(false, -1));
         }
 
         public static void Register(VoxelSurfaceComparison owner)
@@ -50,15 +53,15 @@ namespace Ossastra.WorldRendering.VoxelSurface
             foreach (var pair in owners)
                 if (pair.Value == null || ReferenceEquals(pair.Value, owner)) remove.Add(pair.Key);
             foreach (int id in remove) owners.Remove(id);
-            var camera = owner.lightContextCamera;
+            // Hybrid independently books only its active camera; do not leave a legacy fallback behind.
+            var camera = owner.GetComponent<HybridVoxelSurfaceSession>() == null ? owner.lightContextCamera : null;
             if (camera != null)
             {
                 int id = camera.GetInstanceID();
                 if (!owners.TryGetValue(id, out var current) || current == null || !current.isActiveAndEnabled || ReferenceEquals(current, owner))
                     owners[id] = owner;
             }
-            if (owners.Count == 0) { Unsubscribe(); scopes.Clear(); Write(new Resolution(false, -1)); }
-            else Subscribe();
+            UpdateSubscription();
         }
 
         public static void Unregister(VoxelSurfaceComparison owner)
@@ -70,9 +73,42 @@ namespace Ossastra.WorldRendering.VoxelSurface
             foreach (int id in remove) owners.Remove(id);
             // 不能在内层相机结束时重新发布已经注销owner的外层快照。
             foreach (var scope in scopes)
-                if (ReferenceEquals(scope.Owner, owner)) { scope.Owner = null; scope.Value = new Resolution(false, -1); }
-            if (owners.Count == 0) { Unsubscribe(); scopes.Clear(); }
-            Write(scopes.Count == 0 ? new Resolution(false, -1) : scopes[scopes.Count - 1].Value);
+                if (ReferenceEquals(scope.Owner, owner)) { scope.Owner = null; scope.Value = new Resolution(false, -1); scope.Diagnostic = 0; }
+            UpdateSubscription();
+            WriteCurrent();
+        }
+
+        public static void RegisterNativeCamera(Camera camera, Behaviour owner)
+        {
+            if (!camera || !owner) return;
+            int id = camera.GetInstanceID();
+            if (nativeOwners.TryGetValue(id, out var oldOwner) && oldOwner && oldOwner.isActiveAndEnabled && oldOwner != owner)
+                return;
+            nativeOwners[id] = owner;
+            UpdateSubscription();
+        }
+
+        public static void UnregisterNativeCamera(Camera camera, Behaviour owner)
+        {
+            if (ReferenceEquals(camera, null) || !nativeOwners.TryGetValue(camera.GetInstanceID(), out var registered) ||
+                !ReferenceEquals(registered, owner)) return;
+            nativeOwners.Remove(camera.GetInstanceID());
+            foreach (var scope in scopes)
+                if (ReferenceEquals(scope.Owner, owner)) { scope.Owner = null; scope.Value = new Resolution(false, -1); scope.Diagnostic = 0; }
+            UpdateSubscription();
+            WriteCurrent();
+        }
+
+        static void UpdateSubscription()
+        {
+            if (owners.Count > 0 || nativeOwners.Count > 0)
+            {
+                Subscribe();
+                return;
+            }
+            Unsubscribe();
+            scopes.Clear();
+            Write(new Resolution(false, -1));
         }
 
         static void Subscribe()
@@ -102,12 +138,14 @@ namespace Ossastra.WorldRendering.VoxelSurface
         {
             if (scopes.Count == 0 || !ReferenceEquals(scopes[scopes.Count - 1].Camera, camera)) return;
             scopes.RemoveAt(scopes.Count - 1);
-            Write(scopes.Count == 0 ? new Resolution(false, -1) : scopes[scopes.Count - 1].Value);
+            WriteCurrent();
         }
 
         public static void Publish(Camera camera, in RenderingData renderingData)
         {
             if (camera == null || scopes.Count == 0 || !ReferenceEquals(scopes[scopes.Count - 1].Camera, camera)) return;
+            // A native owner publishes the same camera's URP data independently of room visibility.
+            if (nativeOwners.TryGetValue(camera.GetInstanceID(), out var nativeOwner) && nativeOwner && nativeOwner.isActiveAndEnabled) return;
             var scope = scopes[scopes.Count - 1];
             scope.Owner = null; scope.Value = new Resolution(false, -1);
             if (ReferenceEquals(renderingData.cameraData.camera, camera) && owners.TryGetValue(camera.GetInstanceID(), out var owner)
@@ -117,6 +155,22 @@ namespace Ossastra.WorldRendering.VoxelSurface
                 scope.Value = Resolve(renderingData.lightData, owner.keyLight, owner.directionalFill);
             }
             Write(scope.Value);
+        }
+
+        public static Resolution PublishNative(Camera camera, Behaviour owner, Light key, Light fill, in RenderingData renderingData,
+            int diagnostic = 0)
+        {
+            if (camera == null || owner == null || scopes.Count == 0 ||
+                !ReferenceEquals(scopes[scopes.Count - 1].Camera, camera) ||
+                !ReferenceEquals(renderingData.cameraData.camera, camera) ||
+                !nativeOwners.TryGetValue(camera.GetInstanceID(), out var registered) || !ReferenceEquals(registered, owner))
+                return new Resolution(false, -1);
+            var scope = scopes[scopes.Count - 1];
+            scope.Owner = owner;
+            scope.Value = Resolve(renderingData.lightData, key, fill);
+            scope.Diagnostic = diagnostic;
+            Write(scope.Value, scope.Diagnostic);
+            return scope.Value;
         }
 
         public static Resolution Resolve(in LightData data, Light key, Light fill)
@@ -144,11 +198,22 @@ namespace Ossastra.WorldRendering.VoxelSurface
         static bool IsDirectional(Light light)
         { return light != null && light.isActiveAndEnabled && light.type == LightType.Directional; }
 
-        static void Write(Resolution value)
+        static void WriteCurrent()
+        {
+            if (scopes.Count == 0) Write(new Resolution(false, -1));
+            else
+            {
+                var scope = scopes[scopes.Count - 1];
+                Write(scope.Value, scope.Diagnostic);
+            }
+        }
+
+        static void Write(Resolution value, int diagnostic = 0)
         {
             Shader.SetGlobalInt(keyValidId, value.keyValid ? 1 : 0);
             Shader.SetGlobalInt(fillValidId, value.fillIndex >= 0 ? 1 : 0);
             Shader.SetGlobalInt(fillIndexId, value.fillIndex);
+            Shader.SetGlobalInt(diagnosticId, diagnostic);
         }
     }
 }

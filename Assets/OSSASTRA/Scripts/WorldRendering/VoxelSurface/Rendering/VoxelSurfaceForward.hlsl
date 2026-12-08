@@ -275,7 +275,7 @@ void VoxelPassFragment(Varyings input, out half4 outColor : SV_Target0
     ApplyDecalToSurfaceData(input.positionCS, surface, data);
 #endif
     half4 color = VoxelUniversalFragmentPBR(data, surface);
-    if (_VoxelDiagnostic < .5) color.rgb = MixFog(color.rgb, data.fogCoord);
+    if (VoxelSurfaceDiagnostic() == 0) color.rgb = MixFog(color.rgb, data.fogCoord);
     color.a = OutputAlpha(color.a, IsSurfaceTypeTransparent(_Surface));
 #if defined(VOXEL_ROOM_SIGHT)
     if (_RoomSightRoofMode < .5)

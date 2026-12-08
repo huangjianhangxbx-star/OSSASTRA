@@ -1,0 +1,36 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e8f7838b0d4b14246bc14cb1d63867ed, type: 3}
+  m_Name: world-stone
+  m_EditorClassIdentifier: 
+  definitionId: world-stone
+  displayName: "\u77F3\u6599"
+  healAmount: 100
+  description: "\u901A\u8FC7\u573A\u666F\u7269\u7834\u574F\u83B7\u5F97\uFF0C\u6309\u539F\u4EA4\u4E92\u6536\u5165\u56E2\u961F\u80CC\u5305\u3002"
+  category: "\u573A\u666F\u8D44\u6E90"
+  rarity: 0
+  icon: {fileID: 21300000, guid: 9953e12ad71519f448a21a7a8d5656df, type: 3}
+  inventoryGlyph: 
+  width: 1
+  height: 1
+  maxStack: 99
+  unitWeightGrams: 50
+  sellValue: -1
+  equipment: {fileID: 0}
+  allowedOwners: []
+  useKind: 0
+  regenerationPerSecond: 0
+  regenerationSeconds: 0
+  ability: {fileID: 0}
+  temporarySocketId: 
+  temporaryVisualScale: 0.35
+  temporaryVisualSeconds: 0.35

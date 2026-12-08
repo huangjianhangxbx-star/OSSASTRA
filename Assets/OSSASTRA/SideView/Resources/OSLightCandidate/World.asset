@@ -1,0 +1,29 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: bc0aa2afe8a24a66a4afc3e10a0492d7, type: 3}
+  m_Name: World
+  m_EditorClassIdentifier: 
+  midtone: 1
+  environmentTint: 0.32
+  highlightProtection: 0.65
+  innerEnabled: 1
+  outerEnabled: 1
+  innerWidth: 2.5
+  innerStrength: 0.8
+  outerWidth: 3.8
+  outerStrength: 0.48
+  hardRimEnabled: 0
+  hardRimWidth: 2
+  hardRimStrength: 0.8
+  bloom: 1
+  grade: 1
+  heroLight: 0

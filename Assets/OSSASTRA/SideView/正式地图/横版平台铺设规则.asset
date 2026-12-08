@@ -1,0 +1,15 @@
+%YAML 1.1
+%TAG !u! tag:yousandi.cn,2023:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 488ed3099f6e0064aa4f2d0d5ef2b05c, type: 3}
+  m_Name: "\u6A2A\u7248\u5E73\u53F0\u94FA\u8BBE\u89C4\u5219"
+  m_EditorClassIdentifier: 
+  alternate: 1

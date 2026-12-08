@@ -2,7 +2,7 @@
  * 脚本：SideViewRenderComparison
  * 功能：提交横版三套渲染方案，并保有 C 的角色材质选择与相机资源租约。
  * 边界：使用现有角色表现、世界与相机，只在显式登记的场景工作。
- * 协作：B 的区域色和光图锚点取自同一帧的角色表现，外部 UI 仅提交切换请求。
+ * 协作：B 和 D 的光斑共用当前主控的呈现锚点。D 在地图启用氛围后读取作者配置。
  */
 using System;
 using System.Collections.Generic;
@@ -10,6 +10,7 @@ using Ossastra.CharacterLighting;
 using Ossastra.Characters.Rendering;
 using Ossastra.EnvironmentSimulation;
 using Ossastra.EnvironmentSimulation.Rendering;
+using Ossastra.SideView.TerrainWorkshop;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -36,6 +37,7 @@ namespace Ossastra.WorldRendering.SideView
         private static readonly int CandidateId = Shader.PropertyToID("_SvOSLightCandidate");
         private static readonly int ModeId = Shader.PropertyToID("_SideViewRenderMode");
         private static readonly int SplitId = Shader.PropertyToID("_SideViewSplitBackground");
+        private static readonly int FocusGroupId = Shader.PropertyToID("_SvWorkshopFocusGroup");
         private static readonly int AmbientId = Shader.PropertyToID("_SideViewAmbientGamma");
         private static readonly int LegacyCoverageId = Shader.PropertyToID("_SideViewWorldLookCoverage");
         private static readonly int AceSurfaceResponseId = Shader.PropertyToID("_SideViewAceSurfaceResponse");
@@ -62,7 +64,7 @@ namespace Ossastra.WorldRendering.SideView
         [SerializeField] private Text statusLabel;
         [SerializeField] private SideViewAceLighting aceLighting;
         [SerializeField] private GameObject aceCharacterControls;
-        [SerializeField] private Recipe startupRecipe = Recipe.Legacy;
+        [SerializeField] private Recipe startupRecipe = Recipe.OSLight;
         [SerializeField] private AceCharacterMaterial startupAceMaterial = AceCharacterMaterial.Replica;
         [SerializeField] private Vector2 heroLightSize = new Vector2(18.52f, 17.53f);
         [SerializeField] private Vector2 heroLightOffset = new Vector2(0, -.60f);
@@ -70,16 +72,21 @@ namespace Ossastra.WorldRendering.SideView
         [SerializeField] private TintRegion[] tintRegions = Array.Empty<TintRegion>();
 
         private readonly Dictionary<Renderer, (Material source, Material owned)> assignments = new();
-        private readonly Dictionary<(Material source, float role, float meta, float ambient, Vector4 tint, bool far, bool below, bool replace, float aceResponse), Material> variants = new();
+        private readonly Dictionary<(Material source, float role, float meta, float ambient, Vector4 tint, bool far, bool below, bool replace, float aceResponse, int focusGroup, float layerBlur, float ambientResponse), Material> variants = new();
+        internal bool HasFocusFar { get; private set; }
+        internal bool HasFocusNear { get; private set; }
         private readonly Dictionary<SideViewActor, TintState> heroTints = new(2);
         private IReadOnlyList<SideViewComparisonCardCatalog.Entry> boundEntries;
+        private bool boundEmptyCards;
         private Camera ownedCamera;
+        private SideViewCharacterRendering characters;
+        private SideViewOSLightControls osLightControls;
         private SideViewAtmosphereController sceneAtmosphere;
         private Material frameGrade;
-        private SideViewCharacterRendering characters;
-        private Recipe requested = Recipe.Legacy;
+        private Recipe requested = Recipe.OSLight;
         private Recipe aceReturnRecipe = Recipe.Legacy;
         private AceCharacterMaterial requestedAceMaterial = AceCharacterMaterial.Replica;
+        private bool pendingAtmosphereStartup = true;
         private Action restoreLegacy;
         private Action restoreAceProfiles;
         private bool inRender;
@@ -96,47 +103,100 @@ namespace Ossastra.WorldRendering.SideView
         public bool IsOSLightCandidate => Active == Recipe.OSLight;
         internal bool UsesLayeredWorld => IsSilksong || IsOSLightCandidate;
         internal bool IsSilksong => Active == Recipe.Silksong;
+        internal bool CandidateBloomEnabled => osLightControls?.PreviewBeforeSharedGrade != true &&
+            osLightControls?.WorldSettings?.bloom != false;
+        internal bool CandidateGradeEnabled => osLightControls?.PreviewBeforeSharedGrade != true &&
+            osLightControls?.WorldSettings?.grade != false;
+        internal SideViewHybridLighting HybridLighting => SideViewHybridLighting.FindActive(ownedCamera);
         internal bool UsesAceCharacterMaterial => IsOSLightCandidate || Active == Recipe.Ace && ActiveAceMaterial != AceCharacterMaterial.Original;
         internal bool UsesAceFusionMaterial => IsOSLightCandidate || Active == Recipe.Ace && ActiveAceMaterial == AceCharacterMaterial.Fusion;
         internal Material SilksongLayers => silksongLayers;
         internal Material SilksongGrade => frameGrade != null ? frameGrade : silksongGrade;
         public SideViewAtmosphereController SceneAtmosphere => sceneAtmosphere;
-        internal Texture2D HeroLight => heroLight;
         internal Texture2D Vignette => vignette;
-        internal Color HeroLightGamma => heroLightGamma;
+        internal bool CanSplitAtmosphereBackground => comparisonCard != null &&
+            comparisonCard.FindPropertyIndex("_SvAtmosphereLayerPasses") >= 0;
+        public bool UsesAuthoredAtmosphere => FindAtmosphereRoot(ownedCamera) != null;
+        public Recipe AtmosphereStartupRecipe => startupRecipe;
         internal SideViewComparisonDarkness CreateDarkness() =>
             new(darknessShader, ultrawideCutout, whiteFader, darknessSourceRoot, useAuthoredSilksongMasks);
         public int LastBackgroundFrame { get; internal set; } = -1;
         public int LastGradeFrame { get; internal set; } = -1;
         public int LastDarknessFrame { get; internal set; } = -1;
+        public int LastAtmosphereFrame { get; internal set; } = -1;
+        public int LastAtmosphereLightCount { get; internal set; }
+        public float LastAtmosphereCompensationOpacity { get; internal set; }
 
-        public void SelectLegacy() => requested = Recipe.Legacy;
-        public void SelectSilksong() => requested = Recipe.Silksong;
-        public void SelectOSLight() => requested = Recipe.OSLight;
-        public void SelectAce() => requested = Recipe.Ace;
+        public void SetAtmosphereStartupRecipe(Recipe recipe) => startupRecipe = recipe;
+
+        // 旧地图序列化的配方统一使用正式渲染。
+        public static Recipe ResolvePlayableRecipe(Recipe recipe) => Recipe.OSLight;
+
+        public void SelectLegacy() => RequestRecipe(Recipe.Legacy);
+        public void SelectSilksong() => RequestRecipe(Recipe.Silksong);
+        public void SelectOSLight() => RequestRecipe(Recipe.OSLight);
+        public void SelectAce() => RequestRecipe(Recipe.Ace);
+
+        private void RequestRecipe(Recipe recipe)
+        {
+            pendingAtmosphereStartup = false;
+            requested = ResolvePlayableRecipe(recipe);
+        }
+
         public void SelectAceOriginal() => requestedAceMaterial = AceCharacterMaterial.Original;
         public void SelectAceReplica() => requestedAceMaterial = AceCharacterMaterial.Replica;
         public void SelectAceFusion() => requestedAceMaterial = AceCharacterMaterial.Fusion;
 
+#if UNITY_EDITOR
+        private Vector3? editorObserver;
+        public void BeginEditorPreview(Vector3 observer)
+        {
+            editorObserver = observer;
+            OnEnable();
+            osLightControls = SideViewOSLightControls.Attach(this, null, blue, freycia);
+            if (!aceLighting || !aceLighting.gameObject.activeInHierarchy)
+                throw new InvalidOperationException("请启用此地图的 SideViewAceLighting。");
+            if (!TryPrepareCards()) throw new InvalidOperationException(Status);
+            TrySelect(Recipe.OSLight);
+            if (!IsOSLightCandidate) throw new InvalidOperationException(Status);
+        }
+
+        public void EndEditorPreview()
+        {
+            OnDisable();
+            editorObserver = null;
+        }
+#endif
         private void Awake()
         {
-            SideViewOSLightControls.Attach(this, statusLabel, blue, freycia);
-            requested = startupRecipe;
+            osLightControls = SideViewOSLightControls.Attach(this, statusLabel, blue, freycia);
+            if (aceLighting != null) aceLighting.gameObject.SetActive(true);
+            requested = ResolvePlayableRecipe(startupRecipe);
             requestedAceMaterial = startupAceMaterial;
         }
 
         private void OnEnable()
         {
             ownedCamera = GetComponent<Camera>();
-            sceneAtmosphere = GetComponent<SideViewAtmosphereController>();
             characters = GetComponent<SideViewCharacterRendering>();
+            sceneAtmosphere = GetComponent<SideViewAtmosphereController>();
             RenderPipelineManager.beginCameraRendering += BeginCamera;
             RenderPipelineManager.endCameraRendering += EndCamera;
         }
 
+        // A newly authored map can have a valid catalog before its first terrain stroke.
+        private bool AllowsEmptyCards => HybridLighting != null || (cards != null && comparisonCard != null &&
+            comparisonCard.isSupported && TerrainAtmosphereRuntime.Find(ownedCamera, requireAtmosphere: false) != null);
+
         private bool TryPrepareCards()
         {
             if (assignments.Count != 0) return true;
+            if ((cards == null || cards.Entries.Count == 0) && AllowsEmptyCards)
+            {
+                boundEntries = cards?.Entries;
+                boundEmptyCards = true;
+                return true;
+            }
             if (cards == null || cards.Entries.Count == 0 || comparisonCard == null || !comparisonCard.isSupported)
             {
                 Status = "场景画片清单或对照 Shader 未就绪。";
@@ -152,7 +212,18 @@ namespace Ossastra.WorldRendering.SideView
                     ReleaseCards();
                     return false;
                 }
-                float aceResponse = card.SurfaceKind switch
+                var decoration = card.Renderer.GetComponentInParent<TerrainSceneDecoration>();
+                var targetLayer = card.Renderer.TryGetComponent<TerrainWorkshopCardPolicy>(out var layer)
+                    ? layer.GetComponentInParent<TerrainWorkshopRoot>()?.map?.Layer(layer.LayerId)
+                    : card.Renderer is SpriteRenderer sprite && decoration && decoration.RegistersComparisonRenderer(sprite)
+                        ? decoration.AssignedLayer : null;
+                var lightingSurface = card.SurfaceKind;
+                if (targetLayer == null && card.Renderer.GetComponentInParent<TerrainPrefabPiece>()?.AssignedLayer is { } ownerLayer)
+                {
+                    targetLayer = ownerLayer;
+                    lightingSurface = TerrainWorkshopCardPolicy.SurfaceKind(ownerLayer.kind);
+                }
+                float aceResponse = lightingSurface switch
                 {
                     "Ground" or "Structure" => 1,
                     "Decoration" => .85f,
@@ -160,8 +231,20 @@ namespace Ossastra.WorldRendering.SideView
                     "FarBackground" => .3f,
                     _ => 0
                 };
+                int focusGroup = layer ? (int)layer.FocusGroup : targetLayer != null ? (int)targetLayer.DisplayFocus(false) : -1;
+                float ambientResponse = targetLayer?.worldAmbientResponse ?? 1f;
+                if (targetLayer != null && targetLayer.overrideFxLighting &&
+                    card.Renderer.TryGetComponent<TerrainSceneDecoration>(out var fxMember) && fxMember.layerFx)
+                {
+                    ambientResponse = targetLayer.fxLighting;
+                    aceResponse = targetLayer.fxLighting;
+                }
+                float layerBlur = targetLayer?.blurRadius1080 ?? -1f;
+                if (layerBlur >= 0) focusGroup = (int)TerrainFocusGroup.Sharp;
+                HasFocusFar |= focusGroup == (int)TerrainFocusGroup.Far;
+                HasFocusNear |= focusGroup == (int)TerrainFocusGroup.Near;
                 var key = (card.SourceMaterial, card.EnvironmentRole, card.MetadataRole, card.OriginalAmbient,
-                    card.OriginalColorScale, card.FarBackground, card.BelowActors, card.ReplacementCoverage, aceResponse);
+                    card.OriginalColorScale, card.FarBackground, card.BelowActors, card.ReplacementCoverage, aceResponse, focusGroup, layerBlur, ambientResponse);
                 if (!variants.TryGetValue(key, out var variant))
                 {
                     variant = new Material(comparisonCard) { name = card.SourceMaterial.name + " (Side view comparison)", hideFlags = HideFlags.HideAndDontSave };
@@ -170,8 +253,16 @@ namespace Ossastra.WorldRendering.SideView
                     {
                         card.ConfigureVariant(variant);
                         variant.SetFloat(AceSurfaceResponseId, aceResponse);
+                        variant.SetFloat(FocusGroupId, focusGroup);
+                        variant.SetFloat("_WorkshopBlur1080", layerBlur);
+                        variant.SetFloat("_WorkshopWorldAmbientResponse", ambientResponse);
+                        variant.SetShaderPassEnabled("SideViewFocusCard", focusGroup > 0);
                         variant.SetShaderPassEnabled("SideViewFarCard", card.FarBackground);
-                        variant.SetShaderPassEnabled("SideViewUnderActorCard", card.BelowActors && !card.FarBackground);
+                        variant.SetShaderPassEnabled("SideViewUnderActorCard", card.BelowActors && (!card.FarBackground || focusGroup >= 0));
+                        bool nearBackground = card.SurfaceKind == "NearBackground";
+                        variant.SetShaderPassEnabled("SideViewAtmosphereFarUnderActor", card.BelowActors && card.FarBackground && focusGroup >= 0);
+                        variant.SetShaderPassEnabled("SideViewAtmosphereNearBackdrop", card.BelowActors && !card.FarBackground && nearBackground);
+                        variant.SetShaderPassEnabled("SideViewAtmosphereTerrain", card.BelowActors && !card.FarBackground && !nearBackground);
                         variant.SetShaderPassEnabled("SideViewVisibleSurface", card.MetadataRole >= 0);
                     }
                     catch (ArgumentException error)
@@ -194,9 +285,11 @@ namespace Ossastra.WorldRendering.SideView
             if (camera != ownedCamera) return;
             if (sceneAtmosphere != null)
             {
+                var diagnostic = IsOSLightCandidate ? HybridLighting?.Diagnostics : null;
                 bool atmosphereSupported = UsesLayeredWorld && camera.cameraType == CameraType.Game &&
                     camera.TryGetComponent<UniversalAdditionalCameraData>(out var cameraData) &&
-                    cameraData.renderType == CameraRenderType.Base && !cameraData.renderPostProcessing;
+                    cameraData.renderType == CameraRenderType.Base && !cameraData.renderPostProcessing &&
+                    diagnostic?.grade != false && (diagnostic == null || diagnostic.view == SideViewHybridDiagnosticView.Shaded);
                 // 先求值一次，角色浅色保护与后续世界 Pass 共享同帧成片材质。
                 frameGrade = sceneAtmosphere.PrepareFrame(silksongGrade, atmosphereSupported);
             }
@@ -223,15 +316,17 @@ namespace Ossastra.WorldRendering.SideView
             if (IsOSLightCandidate)
             {
                 var gradeMaterial = SilksongGrade;
-                bool grade = SideViewOSLightControls.GradeEnabled && gradeMaterial.GetFloat("_SvGradeEnabled") > .5f;
+                bool hybridGrade = HybridLighting?.Diagnostics?.grade != false;
+                bool grade = hybridGrade && CandidateGradeEnabled && gradeMaterial.GetFloat("_SvGradeEnabled") > .5f;
                 var lut = gradeMaterial.GetTexture("_SvRgbLut");
                 cmd.SetGlobalTexture("_SvCandidateGradeLut", lut ? lut : Texture2D.whiteTexture);
                 cmd.SetGlobalVector("_SvCandidateGradeParams", new Vector4(grade && lut ? 1 : 0,
                     gradeMaterial.GetFloat("_SvBloomThreshold"),
-                    SideViewOSLightControls.BloomEnabled && gradeMaterial.GetFloat("_SvBloomEnabled") > .5f
+                    hybridGrade && CandidateBloomEnabled && gradeMaterial.GetFloat("_SvBloomEnabled") > .5f
                         ? gradeMaterial.GetFloat("_SvBloomIntensity") : 0, gradeMaterial.GetFloat("_SvWorldSaturation")));
             }
             cmd.SetGlobalFloat(SplitId, 0);
+            SideViewLayerFocus.ClearRouting(cmd);
             cmd.SetGlobalFloat(LegacyCoverageId, Active == Recipe.Legacy ? 1 : 0);
             cmd.SetGlobalVector(AmbientId, new Vector4(.469823548f, .511372566f, .527352956f, 1));
             context.ExecuteCommandBuffer(cmd);
@@ -241,13 +336,27 @@ namespace Ossastra.WorldRendering.SideView
 
         private void LateUpdate()
         {
+            if (pendingAtmosphereStartup)
+            {
+                pendingAtmosphereStartup = false;
+                var atmosphere = TerrainAtmosphereRuntime.Find(ownedCamera)?.EffectiveAtmosphere;
+                if (atmosphere != null)
+                    requested = ResolvePlayableRecipe((Recipe)atmosphere.startupRecipe);
+            }
+
             if ((aceRenderFailed || aceEdgesFailed) && IsOSLightCandidate && requested == Active)
             {
-                requested = Recipe.Silksong;
-                TrySelect(requested);
-                Status = DescribeActive() + " · D 未生成本帧的分层、成片或方向灯图。";
+                if (aceLighting != null && aceLighting.isActiveAndEnabled &&
+                    !SideViewAceLighting.TryGet(ownedCamera, out _))
+                {
+                    if (!aceLighting.TryActivate(ownedCamera, allowMapOnly: true, out var reason))
+                        Status = reason;
+                }
+                else Status = DescribeActive() + " · D 未生成本帧的分层、成片或方向灯图。";
             }
-            if (Active.HasValue && (cards == null || !ReferenceEquals(boundEntries, cards.Entries)))
+            else if (IsOSLightCandidate && aceLighting != null && aceLighting.LastLightMapFrame >= 0 && requested == Active) Status = DescribeActive();
+            if (Active.HasValue && (!ReferenceEquals(boundEntries, cards?.Entries) ||
+                boundEmptyCards && !AllowsEmptyCards || !boundEmptyCards && cards == null))
             {
                 // 地编重铺替换整份登记表；先归还旧材质，随后只接管新登记对象。
                 ReleaseCards();
@@ -273,7 +382,7 @@ namespace Ossastra.WorldRendering.SideView
             aceEdgesFailed = false;
             if (requested != Active && TryPrepareCards()) TrySelect(requested);
             if (Active == null) ReleaseCards();
-            else if (IsSilksong) UpdateHeroTints();
+            else if (IsSilksong || (IsOSLightCandidate && characters.WantsOriginalHeroTint)) UpdateHeroTints();
             else if (Active == Recipe.Ace && requested == Active && ActiveAceMaterial != requestedAceMaterial)
                 ApplyAceMaterialRequest();
             if (aceCharacterControls != null && aceCharacterControls.activeSelf != (Active == Recipe.Ace))
@@ -287,7 +396,6 @@ namespace Ossastra.WorldRendering.SideView
             {
                 Status = reason;
                 if (Active.HasValue) requested = Active.Value;
-                else if (recipe != Recipe.Legacy) requested = Recipe.Legacy;
                 return;
             }
 
@@ -312,7 +420,6 @@ namespace Ossastra.WorldRendering.SideView
                 }
                 else reason += "；恢复失败：" + recovery;
             }
-            else if (recipe != Recipe.Legacy) requested = Recipe.Legacy;
             Status = reason;
         }
 
@@ -326,7 +433,7 @@ namespace Ossastra.WorldRendering.SideView
                     reason = "A 的旧主场配方未绑定。";
                     return false;
                 case Recipe.OSLight:
-                    return CanSelect(Recipe.Silksong, out reason) && CanSelect(Recipe.Ace, out reason)
+                    return CanSelect(Recipe.Silksong, out reason) && CanSelectAce(allowMapOnly: true, out reason)
                         && TryPrepareAceMaterial(AceCharacterMaterial.Fusion, out reason);
                 case Recipe.Silksong:
                     if (silksongLayers != null && silksongLayers.shader.isSupported && silksongGrade != null &&
@@ -335,16 +442,21 @@ namespace Ossastra.WorldRendering.SideView
                     reason = "B 的合成资源未绑定。";
                     return false;
                 case Recipe.Ace:
-                    if (aceLighting == null || !characters.CanUseAceCharacterMaterial)
-                    {
-                        reason = "C 的光图或角色材质未绑定。";
-                        return false;
-                    }
-                    return aceLighting.CanActivate(ownedCamera, out reason);
+                    return CanSelectAce(allowMapOnly: false, out reason);
                 default:
                     reason = "未知渲染方案。";
                     return false;
             }
+        }
+
+        private bool CanSelectAce(bool allowMapOnly, out string reason)
+        {
+            if (aceLighting == null || !characters.CanUseAceCharacterMaterial)
+            {
+                reason = "C 的光图或角色材质未绑定。";
+                return false;
+            }
+            return aceLighting.CanActivate(ownedCamera, allowMapOnly, out reason);
         }
 
         private bool TryAcquire(Recipe recipe, out string reason, bool recovering = false)
@@ -357,7 +469,7 @@ namespace Ossastra.WorldRendering.SideView
                         return false;
                     return TryPublishLegacy(out reason);
                 case Recipe.OSLight:
-                    return aceLighting.TryActivate(ownedCamera, out reason);
+                    return aceLighting.TryActivate(ownedCamera, allowMapOnly: true, out reason);
                 case Recipe.Silksong:
                     return true;
                 case Recipe.Ace:
@@ -419,7 +531,7 @@ namespace Ossastra.WorldRendering.SideView
         {
             Recipe.Legacy => "A 旧主场完整渲染",
             Recipe.Silksong => "B 丝之歌渲染",
-            Recipe.OSLight => "D OSLight 融合",
+            Recipe.OSLight => HybridLighting != null ? "D OSLight · 实验场" : "D-New · OSLight",
             Recipe.Ace => ActiveAceMaterial switch
             {
                 AceCharacterMaterial.Original => "C ACELight · 旧材质参考",
@@ -464,31 +576,90 @@ namespace Ossastra.WorldRendering.SideView
             return true;
         }
 
-        private static Vector3 PresentedPosition(SideViewActor actor)
+        public SideViewAceLighting LightMapOwner => aceLighting;
+
+        internal static Vector3 PresentedPosition(SideViewActor actor)
         {
             var movement = actor.GetComponent<SideViewMovement>();
             return actor.transform.position + (movement == null ? Vector3.zero : movement.PresentationOffset);
         }
 
-        internal bool TryGetHeroLightRect(out Vector4 viewport)
-            => TryGetHeroRect(heroLightOffset, heroLightSize, 0.0312f, out viewport);
+        // 从旧路径读取真正参与画面的数值，包含 D 以前在绘制时覆盖的 Alpha。
+        public TerrainAtmosphereCompensation CaptureAtmosphereReference() => CaptureAtmosphereReference(Active ?? ResolvePlayableRecipe(startupRecipe));
+
+        public TerrainAtmosphereCompensation CaptureAtmosphereReference(Recipe mode)
+        {
+            return new TerrainAtmosphereCompensation
+            {
+                enabled = heroLight != null && (mode == Recipe.Silksong ||
+                    mode == Recipe.OSLight && (Application.isPlaying ? osLightControls?.WorldSettings?.heroLight == true :
+                        SideViewOSLightControls.SavedHeroLightEnabled)),
+                tint = new Color(heroLightGamma.r, heroLightGamma.g, heroLightGamma.b, 1),
+                opacity = mode == Recipe.OSLight ? .722f : heroLightGamma.a,
+                texture = heroLight,
+                size = heroLightSize,
+                offset = heroLightOffset
+            };
+        }
+
+        internal TerrainWorkshopRoot FindAtmosphereRoot(Camera camera)
+        {
+            if (!IsOSLightCandidate || !camera) return null;
+            var hybrid = HybridLighting;
+            var root = hybrid != null && hybrid.workshop != null ? hybrid.workshop : TerrainAtmosphereRuntime.Find(camera);
+            return root != null && root.isActiveAndEnabled && root.gameObject.scene == camera.gameObject.scene &&
+                root.EffectiveAtmosphere?.enabled == true ? root : null;
+        }
+
+        public static bool IsAtmosphereSpaceVisible(TerrainWorkshopRoot root, TerrainAtmosphereSpace space)
+        {
+            var map = root == null ? null : root.map;
+            var kind = space switch
+            {
+                TerrainAtmosphereSpace.Far => TerrainLayerKind.Far,
+                TerrainAtmosphereSpace.Front => TerrainLayerKind.Foreground,
+                _ => TerrainLayerKind.Atmosphere
+            };
+            var layer = map?.Layer(kind);
+            return layer == null || map.Visible(layer);
+        }
+
+        internal bool TryGetAtmosphereCompensation(TerrainWorkshopRoot root, out TerrainAtmosphereCompensation value, out Vector4 viewport)
+        {
+            value = default;
+            viewport = default;
+            var diagnostic = HybridLighting?.Diagnostics;
+            if (diagnostic != null && (!diagnostic.spot || diagnostic.view != SideViewHybridDiagnosticView.Shaded) ||
+                !TryGetHeroPosition(out var position)) return false;
+            value = root == null ? CaptureAtmosphereReference() :
+                root.EffectiveAtmosphere.Resolve(root.transform.InverseTransformPoint(position));
+            if (!value.texture) value.texture = heroLight;
+            return value.enabled && value.texture != null && float.IsFinite(value.opacity) && value.opacity > 0 &&
+                TryGetHeroRect(position, value.offset, value.size, .0312f, out viewport);
+        }
 
         internal bool TryGetVignetteRect(float scale, out Vector4 viewport)
-            => TryGetHeroRect(new Vector2(0, -.58f), new Vector2(40.005868f, 26.625732f) * scale, -1, out viewport);
-
-        internal bool TryGetHeroPosition(out Vector3 position)
         {
+            viewport = default;
+            return TryGetHeroPosition(out var position) &&
+                TryGetHeroRect(position, new Vector2(0, -.58f), new Vector2(40.005868f, 26.625732f) * scale, -1, out viewport);
+        }
+
+        public bool TryGetHeroPosition(out Vector3 position)
+        {
+#if UNITY_EDITOR
+            if (editorObserver.HasValue) { position = editorObserver.Value; return true; }
+#endif
             position = default;
-            var actor = characters.session.Current;
+            var actor = characters == null || characters.session == null ? null : characters.session.Current;
             if (actor == null) return false;
             position = PresentedPosition(actor);
             return true;
         }
 
-        private bool TryGetHeroRect(Vector2 offset, Vector2 size, float depth, out Vector4 viewport)
+        private bool TryGetHeroRect(Vector3 position, Vector2 offset, Vector2 size, float depth, out Vector4 viewport)
         {
             viewport = default;
-            if (!TryGetHeroPosition(out var position)) return false;
             Vector3 center = position + new Vector3(offset.x, offset.y, depth);
             Vector3 halfSize = (Vector3)size * .5f;
             var low = ownedCamera.WorldToViewportPoint(center - halfSize);
@@ -533,8 +704,11 @@ namespace Ossastra.WorldRendering.SideView
             if (camera != ownedCamera || !inRender) return;
             var cmd = CommandBufferPool.Get("Side view comparison camera cleanup");
             cmd.SetGlobalFloat(CandidateId, 0);
+            cmd.SetGlobalVector("_SvCandidateGradeParams", Vector4.zero);
+            cmd.SetGlobalTexture("_SvCandidateGradeLut", Texture2D.whiteTexture);
             cmd.SetGlobalFloat(ModeId, 0);
             cmd.SetGlobalFloat(SplitId, 0);
+            SideViewLayerFocus.ClearRouting(cmd);
             cmd.SetGlobalFloat(LegacyCoverageId, 0);
             context.ExecuteCommandBuffer(cmd);
             CommandBufferPool.Release(cmd);
@@ -542,6 +716,7 @@ namespace Ossastra.WorldRendering.SideView
             else if ((Active == Recipe.Ace || IsOSLightCandidate) && aceLighting.LastLightMapFrame != Time.frameCount) aceRenderFailed = true;
             else if (UsesAceFusionMaterial && aceLighting.LastTextureCount != 10) aceEdgesFailed = true;
             RestoreCameraSampling();
+            frameGrade = null;
             inRender = false;
         }
 
@@ -564,8 +739,10 @@ namespace Ossastra.WorldRendering.SideView
             foreach (var pair in assignments)
                 if (pair.Key != null && pair.Key.sharedMaterial == pair.Value.owned) pair.Key.sharedMaterial = pair.Value.source;
             assignments.Clear();
+            HasFocusFar = HasFocusNear = false;
             boundEntries = null;
-            foreach (var variant in variants.Values) Destroy(variant);
+            boundEmptyCards = false;
+            foreach (var variant in variants.Values) CoreUtils.Destroy(variant);
             variants.Clear();
         }
 
@@ -585,13 +762,40 @@ namespace Ossastra.WorldRendering.SideView
             characters?.PublishMaterialStrategy(false);
             RestoreCameraSampling();
             if (aceCharacterControls != null) aceCharacterControls.SetActive(false);
+            SideViewLayerFocus.ClearRouting();
             if (!inRender) return;
+            ClearComparisonGlobals();
+            inRender = false;
+        }
+
+        private static void ClearComparisonGlobals()
+        {
             Shader.SetGlobalFloat(CandidateId, 0);
+            Shader.SetGlobalVector("_SvCandidateGradeParams", Vector4.zero);
+            Shader.SetGlobalTexture("_SvCandidateGradeLut", Texture2D.whiteTexture);
             Shader.SetGlobalFloat(ModeId, 0);
             Shader.SetGlobalFloat(SplitId, 0);
             Shader.SetGlobalFloat(LegacyCoverageId, 0);
-            inRender = false;
         }
+
+#if UNITY_EDITOR
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void IsolateEditorCameras()
+        {
+            RenderPipelineManager.beginCameraRendering -= BeginEditorCamera;
+            RenderPipelineManager.beginCameraRendering += BeginEditorCamera;
+            if (!UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) ClearComparisonGlobals();
+        }
+
+        private static void BeginEditorCamera(ScriptableRenderContext context, Camera camera)
+        {
+            if (!UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode &&
+                !UnityEditor.SceneManagement.EditorSceneManager.IsPreviewScene(camera.gameObject.scene))
+                ClearComparisonGlobals();
+        }
+
+        public static void FinishEditorPreviewFrame() => ClearComparisonGlobals();
+#endif
 
         private struct TintState
         {

@@ -8,6 +8,8 @@ using UnityEngine.Rendering;
 
 namespace Ossastra.Characters.Rendering
 {
+    public enum SideViewActorLook { DCurrent, DBase, DNew }
+
     [DisallowMultipleComponent, RequireComponent(typeof(Camera))]
     public sealed class SideViewCharacterRendering : MonoBehaviour
     {
@@ -30,17 +32,161 @@ namespace Ossastra.Characters.Rendering
         // 参数顺序与联合剪影的正式角色槽一致，只在 D 生效。
         private readonly Vector4[] candidateBody = { new Vector4(1, .32f, .65f, 0), new Vector4(1, .32f, .65f, 0) };
         private readonly Vector4[] candidateEdges = { new Vector4(2.5f, .8f, 3.8f, .48f), new Vector4(2.5f, .8f, 3.8f, .48f) };
+        private readonly Vector4[] candidateBacklight = new Vector4[2];
+        internal const float DNewMaximumRimWidth = 24f;
+        internal const float DNewDefaultBacklightWidth = 8f;
+        private readonly float[] dNewBacklightWidths = { DNewDefaultBacklightWidth, DNewDefaultBacklightWidth };
+        private readonly Vector4[] dNewBacklightShape = { new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0) };
+        private readonly Vector4[] candidateHardRim = new Vector4[2];
+        // x 是角色自己的配方，y/z 是新配方的受色和高光保护开关；默认保留旧 D。
+        private readonly Vector4[] candidateLooks = new Vector4[2];
+        private readonly Vector4[] candidateLightResponse = { new Vector4(1f, .06f, 0f, 0f), new Vector4(1f, .06f, 0f, 0f) };
+        private Vector4 legacyDiagnostics;
+        private readonly bool[] candidateSampling = new bool[2];
+        private readonly float[] candidateLodBias = new float[2];
+        private readonly Vector4[] look03Highlight = new Vector4[2];
+        private readonly bool[] exteriorContourEnabled = new bool[2];
+        private readonly CharacterExteriorContourView[] exteriorContourViews = new CharacterExteriorContourView[2];
+        private readonly float[] exteriorContourReferenceWidths = new float[2];
+        private CharacterExteriorContour exteriorContour;
+        private int exteriorContourReady;
+        private int exteriorContourHeight;
+
+        public Texture ExteriorContourPreview => exteriorContour?.Preview;
+        public long ExteriorContourBytes => exteriorContour?.AllocatedBytes ?? 0;
+        public string ExteriorContourStatus => exteriorContour?.Status ?? "使用原边光";
+
+        public void SetExteriorContour(int slot, bool enabled, CharacterExteriorContourView view = CharacterExteriorContourView.Final,
+            float referenceWidth = 0f)
+        {
+            if ((uint)slot >= exteriorContourEnabled.Length) return;
+            exteriorContourEnabled[slot] = enabled;
+            exteriorContourViews[slot] = view;
+            exteriorContourReferenceWidths[slot] = float.IsNaN(referenceWidth) ? 0f : Mathf.Clamp(referenceWidth, 0, DNewMaximumRimWidth);
+        }
+
+        public bool GetExteriorContourEnabled(int slot) => (uint)slot < exteriorContourEnabled.Length && exteriorContourEnabled[slot];
+        public bool ExteriorContourReady(int slot) => (uint)slot < exteriorContourEnabled.Length && (exteriorContourReady & (1 << slot)) != 0;
+        public Rect ExteriorContourPreviewUv(int slot) => exteriorContour?.PreviewUv(slot) ?? default;
+        public float ExteriorContourActualWidth(int slot)
+        {
+            if ((uint)slot >= exteriorContourEnabled.Length) return 0;
+            float width = exteriorContourReferenceWidths[slot] > 0 ? exteriorContourReferenceWidths[slot] : candidateEdges[slot].x;
+            return ActualRimPixels(width);
+        }
+
+        internal float ActualRimPixels(float referenceWidth) => referenceWidth * exteriorContourHeight / 1080f;
+
+        public void SetLook03Highlight(int slot, float highlight, float chroma)
+        {
+            if ((uint)slot >= look03Highlight.Length) return;
+            look03Highlight[slot] = new Vector4(Mathf.Clamp01(highlight), Mathf.Clamp01(chroma), 0, 0);
+        }
+
+        public bool WantsOriginalHeroTint => GetCandidateLook(0) != SideViewActorLook.DCurrent ||
+            GetCandidateLook(1) != SideViewActorLook.DCurrent;
+
+        public void SetCandidateLook(int slot, SideViewActorLook mode, bool environmentEnabled, bool highlightProtectionEnabled)
+        {
+            if ((uint)slot >= candidateLooks.Length) return;
+            candidateLooks[slot] = new Vector4((int)mode, environmentEnabled ? 1 : 0, highlightProtectionEnabled ? 1 : 0, 0);
+        }
+
+        public SideViewActorLook GetCandidateLook(int slot) => (uint)slot < candidateLooks.Length
+            ? (SideViewActorLook)(int)candidateLooks[slot].x : SideViewActorLook.DCurrent;
+
+        public void SetCandidateDimColorProtection(int slot, bool enabled)
+        {
+            if ((uint)slot >= candidateLightResponse.Length) return;
+            candidateLightResponse[slot].z = enabled ? 1f : 0f;
+        }
+
+        public void SetCandidateLightResponse(int slot, float response, float readabilityFloor)
+        {
+            if ((uint)slot >= candidateLightResponse.Length) return;
+            candidateLightResponse[slot].x = Mathf.Clamp01(response);
+            candidateLightResponse[slot].y = Mathf.Clamp01(readabilityFloor);
+        }
+
+        public void SetCandidateLegacyDiagnostics(bool bypassHighlightCompression, bool bypassNeutralBalance)
+        {
+            legacyDiagnostics = new Vector4(bypassHighlightCompression ? 1 : 0, bypassNeutralBalance ? 1 : 0, 0, 0);
+        }
+
+        public string GetCharacterMaterialLabel(int slot)
+        {
+            var material = GetCharacterBodyMaterial(slot);
+            return material && material.shader ? material.shader.name : "未绑定身体材质";
+        }
+
+        internal bool TryGetCandidateNormalMap(int slot, out Texture texture, out float strength)
+        {
+            texture = null;
+            strength = 0f;
+            var material = GetCharacterBodyMaterial(slot);
+            if (!material || !material.HasProperty("_NormalStrength") || !material.HasProperty("_BumpMap")) return false;
+            texture = material.GetTexture("_BumpMap");
+            strength = material.GetFloat("_NormalStrength");
+            return texture != null && strength > 0f;
+        }
+
+        internal void SetCandidateNormalComparison(int slot, bool active, bool normalsEnabled)
+        {
+            // w 区分临时对照和正常受光。只修改选中角色的槽，不写材质。
+            if ((uint)slot < candidateLightResponse.Length)
+                candidateLightResponse[slot].w = active ? (normalsEnabled ? 2f : 1f) : 0f;
+        }
+
+        private Material GetCharacterBodyMaterial(int slot)
+        {
+            if ((uint)slot >= actors.Length || !actors[slot] ||
+                !actors[slot].TryGetComponent<CharacterUprightDepth>(out var owner) || !owner.bodySkeleton ||
+                !owner.bodySkeleton.TryGetComponent<MeshRenderer>(out var bodyRenderer)) return null;
+            return bodyRenderer.sharedMaterial;
+        }
+
+        public void SetCandidateSampling(int slot, bool trilinear, float lodBias)
+        {
+            if ((uint)slot >= candidateSampling.Length) return;
+            candidateSampling[slot] = trilinear;
+            candidateLodBias[slot] = float.IsNaN(lodBias) ? -.5f : Mathf.Clamp(lodBias, -1f, 0f);
+        }
+
+        public string GetCandidateSamplingStatus(int slot)
+        {
+            return (uint)slot < actors.Length && actors[slot] &&
+                actors[slot].TryGetComponent<CharacterUprightDepth>(out var owner)
+                ? owner.SideViewSamplingStatus : "未绑定身体材质";
+        }
+
+        public void SetCandidateHardRim(int slot, float width, float strength)
+        {
+            if ((uint)slot >= candidateHardRim.Length) return;
+            candidateHardRim[slot] = new Vector4(Mathf.Clamp(width, 1, 6), Mathf.Clamp(strength, 0, 2), 0, 0);
+        }
+
+        public void SetDNewBacklightRim(int slot, float width, float strength)
+        {
+            if ((uint)slot >= dNewBacklightWidths.Length) return;
+            bool hasWidth = float.IsFinite(width) && width > 0f;
+            dNewBacklightWidths[slot] = hasWidth ? Mathf.Clamp(width, 1f, DNewMaximumRimWidth) : DNewDefaultBacklightWidth;
+            dNewBacklightShape[slot] = new Vector4(hasWidth && float.IsFinite(strength) ? Mathf.Clamp(strength, 0f, 2f) : 1f, 0, 0, 0);
+        }
+
         public void SetCandidateActor(int slot, Vector3 body, Vector4 edges)
         {
             if (slot < 0 || slot >= candidateBody.Length) return;
             candidateBody[slot] = new Vector4(Mathf.Clamp(body.x, .5f, 1.5f), Mathf.Clamp01(body.y), Mathf.Clamp01(body.z), 0);
-            candidateEdges[slot] = new Vector4(Mathf.Clamp(edges.x, 1, 8), Mathf.Clamp(edges.y, 0, 3),
+            float limit = GetCandidateLook(slot) == SideViewActorLook.DNew ? DNewMaximumRimWidth : 8f;
+            candidateEdges[slot] = new Vector4(Mathf.Clamp(edges.x, 1f, limit), Mathf.Clamp(edges.y, 0, 3),
                 Mathf.Clamp(edges.z, 1, 4), Mathf.Clamp(edges.w, 0, 2));
         }
 
         private static readonly int PresentationOffsetId = Shader.PropertyToID("_SideViewPresentationOffset");
         private static readonly int OriginalTintId = Shader.PropertyToID("_SideViewOriginalHeroTint");
         private static readonly int FusionActorId = Shader.PropertyToID("_SideViewAceFusionActor");
+        private static readonly int AceBacklightId = Shader.PropertyToID("_SideViewAceBacklight");
+        private static readonly Vector2 PreviewBacklightDirection = new Vector2(.84f, -.54f).normalized;
         private MaterialPropertyBlock block;
         private readonly List<Material> slots = new List<Material>(8);
         private readonly Dictionary<Renderer, Vector3> presentationOffsets = new Dictionary<Renderer, Vector3>(8);
@@ -57,6 +203,7 @@ namespace Ossastra.Characters.Rendering
         private readonly Vector4[] fusionTiles = new Vector4[2];
         private bool innerEnabled = true, outerEnabled = true, wasFusion, useCalibratedAceRim;
         private Vector4 aceColorDiagnostic;
+        private Vector4 aceBacklight;
         public int LastCoverageActors => coverage == null ? 0 : coverage.ActiveActorCount;
         public int LastCoverageDraws => coverage == null ? 0 : coverage.DrawCount;
         public Texture CoveragePreview => coverage?.Atlas;
@@ -71,6 +218,63 @@ namespace Ossastra.Characters.Rendering
         public void EnableAceInner(bool enabled) => innerEnabled = enabled;
         public void EnableAceOuter(bool enabled) => outerEnabled = enabled;
         public void SetAceColorDiagnostic(Vector4 setting) => aceColorDiagnostic = setting;
+        public int AceBacklightPreview { get; private set; }
+        public void SetAceBacklightPreview(int mode) => AceBacklightPreview = Mathf.Clamp(mode, 0, 3);
+
+        /// <summary>Sets a separate directional edge light. Screen X points right and screen Y down.</summary>
+        public void SetAceBacklight(Vector2 screenDirection, float widthAt1080)
+        {
+            Vector2 direction = screenDirection.normalized;
+            aceBacklight = new Vector4(direction.x, direction.y, 0, Mathf.Clamp(widthAt1080, 0, 8));
+        }
+
+#if UNITY_EDITOR
+        public void BeginEditorPreview()
+        {
+            Awake();
+            foreach (var actor in actors)
+            {
+                if (!actor) continue;
+                if (actor.TryGetComponent<CharacterUprightDepth>(out var depth))
+                {
+                    depth.Initialize(actor.transform);
+                    if (depth.bodySkeleton && depth.bodySkeleton.TryGetComponent<Spine.Unity.SkeletonAnimation>(out var body))
+                    {
+                        body.Initialize(false);
+                        actor.PoseEditorPreview();
+                        body.Update(0f);
+                        depth.bodySkeleton.LateUpdate();
+                    }
+                    depth.Prepare(camera);
+                }
+                if (actor.TryGetComponent<CharacterLightingReceiver>(out var receiver))
+                    receiver.Initialize(new Ossastra.CharacterLighting.PlayerCharacterLightingSource(actor));
+            }
+            OnEnable();
+        }
+
+        public void PrepareEditorPreviewMeshes()
+        {
+            PublishMaterialStrategy(comparison.UsesAceCharacterMaterial);
+            foreach (var actor in actors)
+            {
+                if (!actor || !actor.TryGetComponent<CharacterUprightDepth>(out var depth) ||
+                    !(depth.bodySkeleton && depth.bodySkeleton.TryGetComponent<Spine.Unity.SkeletonAnimation>(out var body))) continue;
+                body.Update(0f);
+                depth.bodySkeleton.LateUpdate();
+            }
+            LateUpdate();
+            PublishPresentation(default, camera);
+        }
+
+        public void EndEditorPreview()
+        {
+            OnDisable();
+            foreach (var actor in actors)
+                if (actor && actor.TryGetComponent<CharacterLightingReceiver>(out var receiver))
+                    receiver.DisposeReceiver();
+        }
+#endif
 
         private void Awake()
         {
@@ -116,15 +320,19 @@ namespace Ossastra.Characters.Rendering
                 if (!TryGetReceiver(actor, out var receiver)) continue;
                 var move = actor.GetComponent<CharacterMovement>();
                 Vector3 offset = move == null ? Vector3.zero : move.PresentationOffset;
-                Color originalTint = comparison != null && comparison.IsSilksong ? comparison.HeroTint(actor) : Color.white;
+                bool useOriginal = comparison != null && (comparison.IsSilksong ||
+                    comparison.IsOSLightCandidate && GetCandidateLook(i) != SideViewActorLook.DCurrent);
+                Color originalTint = useOriginal ? comparison.HeroTint(actor) : Color.white;
                 foreach (var renderer in receiver.Members)
                 {
                     if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
                     presentationOffsets[renderer] = offset;
-                    WritePresentationOffset(renderer, offset, originalTint, fusion && i < fusionBindings.Length ? i + 1 : 0);
+                    WritePresentationOffset(renderer, offset, originalTint, fusion && i < fusionBindings.Length ? i + 1 : 0, actor.transform.position + offset);
                     stale.Remove(renderer);
                 }
-                if (fusion && i < fusionBindings.Length && (comparison.IsOSLightCandidate ? candidateEdges[i].w > 0 : outerEnabled && aceOuter.y > 0 && aceOuter.z > 0))
+                if (fusion && i < fusionBindings.Length && (comparison.IsOSLightCandidate
+                    ? GetCandidateLook(i) != SideViewActorLook.DBase && candidateEdges[i].w > 0
+                    : outerEnabled && aceOuter.y > 0 && aceOuter.z > 0))
                     GetOuter(actor).ArmFusion(camera, i);
             }
             foreach (var renderer in stale)
@@ -134,9 +342,17 @@ namespace Ossastra.Characters.Rendering
         internal void PublishMaterialStrategy(bool useAce)
         {
             useAce &= CanUseAceCharacterMaterial;
-            foreach (var actor in actors)
+            for (int i = 0; i < actors.Length; i++)
+            {
+                var actor = actors[i];
                 if (actor != null && actor.TryGetComponent<CharacterUprightDepth>(out var owner))
-                    owner.SetSideViewAceMaterial(useAce, aceSpineShader, aceSpriteShader, aceStraightAtlas);
+                {
+                    bool original = comparison != null && comparison.IsOSLightCandidate && GetCandidateLook(i) != SideViewActorLook.DCurrent;
+                    owner.SetSideViewAceMaterial(useAce && !original, aceSpineShader, aceSpriteShader, aceStraightAtlas);
+                    bool sample = useAce && original && GetCandidateLook(i) == SideViewActorLook.DNew && candidateSampling[i];
+                    owner.SetSideViewSampling(sample, sample ? candidateLodBias[i] : 0f);
+                }
+            }
         }
 
         private void LateUpdate()
@@ -149,7 +365,8 @@ namespace Ossastra.Characters.Rendering
             }
         }
 
-        internal void Prepare(CommandBuffer cmd, Camera renderingCamera, Matrix4x4 gpuViewProjection, int width, int height)
+        internal void Prepare(CommandBuffer cmd, Camera renderingCamera, Matrix4x4 gpuViewProjection, int width, int height,
+            RTHandle colorTarget, RTHandle depthTarget)
         {
             if (renderingCamera != camera) return;
             bool lit = (comparison == null || !comparison.IsSilksong && !comparison.UsesAceCharacterMaterial) &&
@@ -165,10 +382,13 @@ namespace Ossastra.Characters.Rendering
                     coverage = new CharacterCoverageCache(coverageShader);
                 }
                 coverage.Append(cmd, camera, gpuViewProjection, width, height, ReadOffset);
+                // A D3D11 texture cannot serve as input to the contour dispatch while bound as the color target.
+                CoreUtils.SetRenderTarget(cmd, colorTarget, depthTarget);
                 if (lighting != null) lighting.ReportCoverage(coverage);
             }
             else ReleaseCoverage();
-            if (fusion) PublishFusionCoverage(cmd, width, height);
+            if (fusion) PublishFusionCoverage(cmd, gpuViewProjection, width, height);
+            else ReleaseExteriorContour(cmd);
 
             stale.Clear();
             stale.AddRange(bound);
@@ -200,7 +420,7 @@ namespace Ossastra.Characters.Rendering
             LastBoundRenderers = bound.Count;
         }
 
-        private void PublishFusionCoverage(CommandBuffer cmd, int width, int height)
+        private void PublishFusionCoverage(CommandBuffer cmd, Matrix4x4 gpuViewProjection, int width, int height)
         {
             SideViewOuterLight.ResetFusion(cmd);
             var atlas = coverage?.Atlas;
@@ -220,15 +440,51 @@ namespace Ossastra.Characters.Rendering
             cmd.SetGlobalVector("_SideViewAceFusionScreen", new Vector4(width, height, 1f / width, 1f / height));
             cmd.SetGlobalVector("_SideViewAceFusionTexel", atlas != null ? new Vector4(1f / atlas.width, 1f / atlas.height, 0, 0) : Vector4.zero);
             bool candidate = comparison.IsOSLightCandidate;
+            bool candidateEdgesEnabled = comparison.HybridLighting?.Diagnostics?.roleEdges != false;
+            PrepareExteriorContour(cmd, atlas, candidate && candidateEdgesEnabled, height);
             Vector4 rim = !candidate && useCalibratedAceRim ? aceCalibratedRim : aceRim;
             if (!innerEnabled) rim.z = 0;
             cmd.SetGlobalVector("_SideViewAceFusionRim", rim);
             cmd.SetGlobalVector("_SideViewAceFusionShoulder", aceShoulder);
+            Vector4 backlight = aceBacklight;
+            if (AceBacklightPreview != 0)
+            {
+                float horizontal = AceBacklightPreview == 2 ? -PreviewBacklightDirection.x : PreviewBacklightDirection.x;
+                backlight = new Vector4(horizontal, PreviewBacklightDirection.y, .24f, AceBacklightPreview == 1 ? 0 : 4.5f);
+            }
             if (candidate)
             {
+                for (int i = 0; i < candidateBacklight.Length; i++)
+                {
+                    candidateBacklight[i] = Vector4.zero;
+                    if (!candidateEdgesEnabled || i >= actors.Length || !actors[i]) continue;
+                    Vector3 center = SideViewRenderComparison.PresentedPosition(actors[i]) + Vector3.up * 1.35f;
+                    var state = SideViewBacklight.Sample(UnityEngine.SceneManagement.SceneManager.GetActiveScene(), center);
+                    if (state.z <= 0) continue;
+                    var worldDirection = new Vector3(state.x, state.y, 0);
+                    if (GetCandidateLook(i) == SideViewActorLook.DNew)
+                    {
+                        // 与剪影图使用同一 GPU 投影，兼容中间纹理和直接出图的翻转。
+                        var raster = ProjectBacklight(gpuViewProjection, center, worldDirection, width, height);
+                        candidateBacklight[i] = new Vector4(raster.x, raster.y, state.z, dNewBacklightWidths[i]);
+                    }
+                    else
+                    {
+                        var viewDirection = camera.transform.InverseTransformDirection(worldDirection);
+                        candidateBacklight[i] = new Vector4(viewDirection.x, viewDirection.y, state.z, 0);
+                    }
+                }
+                cmd.SetGlobalVectorArray("_SvCandidateBacklight", candidateBacklight);
+                cmd.SetGlobalVectorArray("_SvCandidateBacklightShape", dNewBacklightShape);
                 cmd.SetGlobalVectorArray("_SvCandidateActorBody", candidateBody);
                 cmd.SetGlobalVectorArray("_SvCandidateActorEdges", candidateEdges);
+                cmd.SetGlobalVectorArray("_SvCandidateHardRim", candidateHardRim);
+                cmd.SetGlobalVectorArray("_SvCandidateLooks", candidateLooks);
+                cmd.SetGlobalVectorArray("_SvLook03Highlight", look03Highlight);
+                cmd.SetGlobalVectorArray("_SvSourceLighting", candidateLightResponse);
+                cmd.SetGlobalVector("_SvLegacyLookDiagnostics", legacyDiagnostics);
             }
+            cmd.SetGlobalVector(AceBacklightId, candidate ? Vector4.zero : backlight);
             for (int i = 0; i < Mathf.Min(actors.Length, fusionBindings.Length); i++)
                 if (actors[i] != null && outer.TryGetValue(actors[i], out var glow))
                 {
@@ -237,12 +493,56 @@ namespace Ossastra.Characters.Rendering
                     if (candidate)
                     {
                         settings.x = candidateEdges[i].z;
-                        settings.y = candidateEdges[i].w;
+                        // 剪影越深，越收住轮廓外的柔光，让朝灯的实边读得清楚。
+                        settings.y = candidateEdgesEnabled && GetCandidateLook(i) != SideViewActorLook.DBase
+                            ? candidateEdges[i].w * Mathf.Lerp(1f, .2f, candidateBacklight[i].z) : 0;
                     }
-                    if ((candidate ? settings.y > 0 : outerEnabled && aceColorDiagnostic.x < .5f) && atlas != null && binding.Owner != null)
+                    bool whiteBand = ExteriorContourReady(i) && exteriorContourViews[i] == CharacterExteriorContourView.WhiteBand;
+                    if (!whiteBand && (candidate ? settings.y > 0 : outerEnabled && aceColorDiagnostic.x < .5f) &&
+                        atlas != null && binding.Owner != null)
                         glow.PresentFusion(cmd, binding, atlas, settings, fusionBindings[1 - i]);
                     else glow.Hide();
                 }
+        }
+
+        private void PrepareExteriorContour(CommandBuffer cmd, Texture atlas, bool eligible, int height)
+        {
+            exteriorContourHeight = height;
+            int requested = 0;
+            for (int slot = 0; slot < exteriorContourEnabled.Length; slot++)
+                if (eligible && GetExteriorContourEnabled(slot) && GetCandidateLook(slot) == SideViewActorLook.DNew)
+                    requested |= 1 << slot;
+            if (requested == 0)
+            {
+                ReleaseExteriorContour(cmd);
+                return;
+            }
+
+            exteriorContour ??= new CharacterExteriorContour();
+            var widths = new Vector4(ExteriorContourActualWidth(0), ExteriorContourActualWidth(1), 0, 0);
+            exteriorContourReady = exteriorContour.Record(cmd, atlas, fusionBindings, requested, exteriorContourViews, widths);
+        }
+
+        private void ReleaseExteriorContour(CommandBuffer cmd = null)
+        {
+            exteriorContourReady = 0;
+            if (exteriorContour == null) return;
+            exteriorContour.Dispose();
+            exteriorContour = null;
+            if (cmd != null) CharacterExteriorContour.Reset(cmd);
+            else CharacterExteriorContour.ResetGlobals();
+        }
+
+        private static Vector2 ProjectBacklight(Matrix4x4 projection, Vector3 center, Vector3 direction, int width, int height)
+        {
+            Vector3 target = center + direction;
+            Vector4 origin = projection * new Vector4(center.x, center.y, center.z, 1);
+            Vector4 destination = projection * new Vector4(target.x, target.y, target.z, 1);
+            if (origin.w <= .00001f || destination.w <= .00001f) return Vector2.zero;
+
+            return new Vector2(
+                (destination.x / destination.w - origin.x / origin.w) * width,
+                (origin.y / origin.w - destination.y / destination.w) * height).normalized;
         }
 
         private Vector3 ReadOffset(Renderer renderer) =>
@@ -311,9 +611,10 @@ namespace Ossastra.Characters.Rendering
             return true;
         }
 
-        private void WritePresentationOffset(Renderer renderer, Vector3 offset, Color originalTint, int fusionActor = 0)
+        private void WritePresentationOffset(Renderer renderer, Vector3 offset, Color originalTint, int fusionActor = 0, Vector3? regionFoot = null)
         {
             renderer.GetPropertyBlock(block);
+            block.SetVector("_AceActorRegionAnchor", regionFoot.HasValue ? new Vector4(regionFoot.Value.x,regionFoot.Value.y,regionFoot.Value.z,1) : Vector4.zero);
             block.SetVector(PresentationOffsetId, offset);
             block.SetVector(OriginalTintId, originalTint);
             block.SetFloat(FusionActorId, fusionActor);
@@ -323,7 +624,8 @@ namespace Ossastra.Characters.Rendering
             {
                 renderer.GetPropertyBlock(block, index);
                 if (block.isEmpty) continue;
-                block.SetVector(PresentationOffsetId, offset);
+                block.SetVector("_AceActorRegionAnchor", regionFoot.HasValue ? new Vector4(regionFoot.Value.x,regionFoot.Value.y,regionFoot.Value.z,1) : Vector4.zero);
+            block.SetVector(PresentationOffsetId, offset);
                 block.SetVector(OriginalTintId, originalTint);
                 block.SetFloat(FusionActorId, fusionActor);
                 renderer.SetPropertyBlock(block, index);
@@ -405,6 +707,7 @@ namespace Ossastra.Characters.Rendering
             RenderPipelineManager.beginCameraRendering -= PublishPresentation;
             RenderPipelineManager.endCameraRendering -= ClearAceCameraInputs;
             ClearAceCameraInputs(default, camera);
+            ReleaseExteriorContour();
             PublishMaterialStrategy(false);
             foreach (var renderer in presentationOffsets.Keys)
                 if (renderer != null) WritePresentationOffset(renderer, Vector3.zero, Color.white);
@@ -421,7 +724,9 @@ namespace Ossastra.Characters.Rendering
         {
             if (renderingCamera != camera) return;
             Shader.SetGlobalVector("_SideViewAceColorDiagnostic", Vector4.zero);
+            Shader.SetGlobalVector(AceBacklightId, Vector4.zero);
             Shader.SetGlobalTexture("_SideViewAceFusionCoverage", Texture2D.blackTexture);
+            CharacterExteriorContour.ResetGlobals();
         }
 
         private struct SurfaceLighting

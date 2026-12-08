@@ -32,7 +32,8 @@ namespace Ossastra.Characters.Rendering
                 try
                 {
                     Ossastra.EnvironmentSimulation.Rendering.EnvironmentSkyBinding.UploadOrdinaryForCamera(cmd, data.camera);
-                    binding.Prepare(cmd, data.camera, data.GetGPUProjectionMatrix() * data.GetViewMatrix(), descriptor.width, descriptor.height);
+                    binding.Prepare(cmd, data.camera, data.GetGPUProjectionMatrix() * data.GetViewMatrix(), descriptor.width, descriptor.height,
+                        renderer.cameraColorTargetHandle, renderer.cameraDepthTargetHandle);
                     CoreUtils.SetRenderTarget(cmd, renderer.cameraColorTargetHandle, renderer.cameraDepthTargetHandle);
                     cmd.SetViewport(new Rect(0, 0, descriptor.width, descriptor.height));
                     context.ExecuteCommandBuffer(cmd);

@@ -2,6 +2,7 @@
 #ifndef OSSASTRA_SIDE_VIEW_ACE_LIGHT_MAPS_INCLUDED
 #define OSSASTRA_SIDE_VIEW_ACE_LIGHT_MAPS_INCLUDED
 
+TEXTURE2D(_SideViewAceWorldExposure); TEXTURE2D(_SideViewAceCharacterExposure);
 TEXTURE2D(_SideViewAceWorldDirection); TEXTURE2D(_SideViewAceWorldHighlight);
 TEXTURE2D(_SideViewAceWorldBright); TEXTURE2D(_SideViewAceWorldAmbient);
 TEXTURE2D(_SideViewAceCharacterDirection); TEXTURE2D(_SideViewAceCharacterHighlight);
@@ -11,6 +12,27 @@ TEXTURE2D(_SideViewAceEdgeVector); TEXTURE2D(_SideViewAceEdgeEnergy);
 float _SideViewAceLightMapsReady;
 float _SideViewAceEdgeMapsReady;
 float4 _SideViewAceScreenToMap;
+
+TEXTURE2D(_AceRegionTable);
+int _AceRegionCount;
+float4x4 _AceRegionToLocal;
+float4 _AceCharacterBaseClear, _AceActorRegionAnchor;
+float3 AceRegionBase(float3 baseline, float3 world, bool actor)
+{
+    float2 p = mul(_AceRegionToLocal, float4(world,1)).xy;
+    [loop] for (int i=0; i<_AceRegionCount; i++)
+    {
+        float4 rect = LOAD_TEXTURE2D(_AceRegionTable,int2(0,i));
+        float2 edge = min(p-rect.xy,rect.zw-p);
+        float d = min(edge.x,edge.y);
+        if (d < 0) continue;
+        float4 color = LOAD_TEXTURE2D(_AceRegionTable,int2(1,i));
+        float w = color.a > 0 ? smoothstep(0,color.a,d) : 1;
+        if (actor) color.rgb = LOAD_TEXTURE2D(_AceRegionTable,int2(2,i)).rgb;
+        baseline = lerp(baseline,color.rgb,w);
+    }
+    return baseline;
+}
 
 struct SideViewAceMaps
 {
@@ -53,10 +75,19 @@ SideViewAceMaps SideViewAceSampleUv(float2 uv, float group)
     else
     {
         encoded = SAMPLE_TEXTURE2D(_SideViewAceCharacterDirection, sampler_LinearClamp, uv);
-        maps.ambient = SAMPLE_TEXTURE2D(_SideViewAceCharacterAmbient, sampler_LinearClamp, uv).rgb;
+        float4 localLight = SAMPLE_TEXTURE2D(_SideViewAceCharacterAmbient, sampler_LinearClamp, uv);
+        maps.ambient = localLight.rgb;
+        if (_AceRegionCount > 0)
+        {
+            float3 anchor = _AceActorRegionAnchor.w > .5 ? _AceActorRegionAnchor.xyz : unity_ObjectToWorld._m03_m13_m23;
+            maps.ambient += (AceRegionBase(_AceCharacterBaseClear.rgb,anchor,true) - _AceCharacterBaseClear.rgb) * localLight.a;
+        }
         maps.bright = SAMPLE_TEXTURE2D(_SideViewAceCharacterBright, sampler_LinearClamp, uv).rgb;
         maps.highlight = SAMPLE_TEXTURE2D(_SideViewAceCharacterHighlight, sampler_LinearClamp, uv).rgb;
     }
+    float3 exposure = group < .5 ? SAMPLE_TEXTURE2D(_SideViewAceWorldExposure, sampler_LinearClamp, uv).rgb :
+        SAMPLE_TEXTURE2D(_SideViewAceCharacterExposure, sampler_LinearClamp, uv).rgb;
+    if (any(exposure > 0)) maps.ambient = SideViewAceEncode(SideViewAceDecode(maps.ambient) + exposure);
     maps.direction = encoded.rg * 2 - 1;
     maps.emission = encoded.b;
     return maps;
@@ -110,12 +141,14 @@ SideViewAceMaps SideViewAceSampleLinear(float4 positionCS, float group)
 
 // Current scene art has painted relief but no matched BrightTex. Keep that mask zero until authored data exists.
 // Call with straight RGB and preserve the original alpha and blend at the draw site.
-float3 SideViewAceWorldColor(float3 linearTexture, float3 authoredTintGamma, float alpha, float4 positionCS, float response)
+float3 SideViewAceWorldColor(float3 linearTexture, float3 authoredTintGamma, float alpha, float4 positionCS, float response, float3 ambientCorrection, float3 regionDelta)
 {
     float3 source = SideViewAceEncode(linearTexture) * authoredTintGamma;
     if (alpha <= .00001 || response <= 0 || _SideViewAceLightMapsReady < .5) return SideViewAceDecode(source);
     SideViewAceMaps maps = SideViewAceSample(positionCS, 0);
-    return SideViewAceDecode(lerp(source, source * maps.ambient, saturate(response)));
+    if (_AceRegionCount > 0)
+        maps.ambient += regionDelta * SAMPLE_TEXTURE2D(_SideViewAceWorldAmbient,sampler_LinearClamp,SideViewAceRasterUv(positionCS.xy)).a;
+    return SideViewAceDecode(lerp(source, source * max(0, maps.ambient + ambientCorrection), saturate(response)));
 }
 
 // Optional source-faithful path for a card that actually supplies a verified BrightTex and an offset alpha sample.

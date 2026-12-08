@@ -17,8 +17,10 @@ namespace Ossastra.WorldRendering.SideView
         private static readonly int GrainChannelsId = Shader.PropertyToID("_SvNoiseColor");
         private static readonly int GrainTextureId = Shader.PropertyToID("_SvNoiseTexture");
         private static readonly int FogId = Shader.PropertyToID("_SvAtmosFog");
+        private static readonly int ShadowFogId = Shader.PropertyToID("_SvAtmosShadowFog");
         private static readonly int SoftId = Shader.PropertyToID("_SvAtmosSoft");
         private static readonly int FarId = Shader.PropertyToID("_SvAtmosFar");
+        private static readonly Vector4 NeutralUiGrade = new Vector4(1f, 1f, 0f, 0f);
 
         [SerializeField] private SceneAtmosphereProfileSO sceneDefaultProfile = null;
         [SerializeField, Range(0f, 1f)] private float sceneStrength = 1f;
@@ -31,6 +33,7 @@ namespace Ossastra.WorldRendering.SideView
         private Snapshot transitionStart;
         private double transitionStartTime;
         private float transitionSeconds;
+        private Vector4 uiGrade = NeutralUiGrade;
 
         public SceneAtmosphereProfileSO SceneDefaultProfile => sceneDefaultProfile;
         public float SceneStrength => Mathf.Clamp01(sceneStrength);
@@ -83,14 +86,16 @@ namespace Ossastra.WorldRendering.SideView
             Snapshot snapshot = CurrentSnapshot(Time.unscaledTimeAsDouble);
             if (previewBase)
                 return UseBase(baseGrade, "临时预览基础画面");
-            if (SceneStrength == 0f || snapshot.IsNeutral)
+            if (!baseGrade.HasProperty(FogId) || !baseGrade.HasProperty(SoftId) || !baseGrade.HasProperty(FarId))
+                return UseBase(baseGrade, "基础成片材质缺少氛围参数");
+
+            if (snapshot.IsWorldNeutral)
             {
                 UseBase(baseGrade, "基础画面");
+                uiGrade = snapshot.UiGrade;
                 PortraitAmbient = snapshot.PortraitAmbient;
                 return baseGrade;
             }
-            if (!baseGrade.HasProperty(FogId) || !baseGrade.HasProperty(SoftId) || !baseGrade.HasProperty(FarId))
-                return UseBase(baseGrade, "基础成片材质缺少氛围参数");
 
             if (ownedGrade != null && ownedGrade.shader != baseGrade.shader)
                 ReleaseFrame();
@@ -106,10 +111,17 @@ namespace Ossastra.WorldRendering.SideView
                 ownedGrade.CopyPropertiesFromMaterial(baseGrade);
 
             snapshot.Apply(ownedGrade);
-                PortraitAmbient = snapshot.PortraitAmbient;
+            uiGrade = snapshot.UiGrade;
+            PortraitAmbient = snapshot.PortraitAmbient;
             EffectiveMaterial = ownedGrade;
             Status = TransitionProgress < 1f ? "正在过渡" : "氛围已生效";
             return ownedGrade;
+        }
+
+        internal bool TryGetUiGrade(out Vector4 grade)
+        {
+            grade = uiGrade;
+            return grade.x != 1f || grade.y != 1f;
         }
 
         public void ReleaseFrame()
@@ -121,6 +133,7 @@ namespace Ossastra.WorldRendering.SideView
                 ownedGrade = null;
             }
             EffectiveMaterial = null;
+            uiGrade = NeutralUiGrade;
             PortraitAmbient = Color.clear;
         }
 
@@ -162,16 +175,20 @@ namespace Ossastra.WorldRendering.SideView
             private float bloomRadius;
             private float fogDensity;
             private float farFogDensity;
+            private float weightedShadowFog;
             private Vector4 weightedFogColor;
+            // 借用作者选择的雾色色相作为环境参考。权重仅取场景强度，与雾密度、距离无关。
             private Vector4 weightedPortraitTint;
+            private float uiDesaturation;
+            private float uiContrastDelta;
             private Vector2 weightedSoft;
             private Vector2 weightedGrain;
             private float monochrome;
             private Texture2D fallbackGrainTexture;
 
-            public bool IsNeutral => saturation == 1f && bloomIntensity == 1f && bloomRadius == 1f &&
+            public bool IsWorldNeutral => saturation == 1f && bloomIntensity == 1f && bloomRadius == 1f &&
                 fogDensity == 0f && farFogDensity == 0f && weightedSoft.x == 0f && weightedGrain.x == 0f;
-
+            public Vector4 UiGrade => new Vector4(1f - uiDesaturation, 1f + uiContrastDelta, 0f, 0f);
             public Color PortraitAmbient => weightedPortraitTint.w > 0f
                 ? new Color(weightedPortraitTint.x / weightedPortraitTint.w, weightedPortraitTint.y / weightedPortraitTint.w,
                     weightedPortraitTint.z / weightedPortraitTint.w, weightedPortraitTint.w) : Color.clear;
@@ -185,17 +202,21 @@ namespace Ossastra.WorldRendering.SideView
                 float far = Mathf.Clamp01(profile.farFogDensity) * strength;
                 float tintWeight = Mathf.Max(fog, far);
                 Color tint = profile.fogColor.linear;
+                float saturation = Mathf.Lerp(1f, Mathf.Clamp01(profile.colorRetention), strength);
                 float soft = profile.softRadius > 0f ? Mathf.Clamp01(profile.softAmount) * strength : 0f;
                 float grain = profile.overrideGrain ? strength : 0f;
                 return new Snapshot
                 {
-                    saturation = Mathf.Lerp(1f, Mathf.Clamp01(profile.colorRetention), strength),
+                    saturation = saturation,
                     bloomIntensity = Mathf.Lerp(1f, Mathf.Clamp(profile.bloomIntensityMultiplier, 0f, 2f), strength),
                     bloomRadius = Mathf.Lerp(1f, Mathf.Clamp(profile.bloomRadiusMultiplier, 0f, 2f), strength),
                     fogDensity = fog,
                     farFogDensity = far,
+                    weightedShadowFog = fog * Mathf.Clamp01(profile.shadowFogResponse),
                     weightedFogColor = new Vector4(tint.r * tintWeight, tint.g * tintWeight, tint.b * tintWeight, tintWeight),
                     weightedPortraitTint = new Vector4(profile.fogColor.r, profile.fogColor.g, profile.fogColor.b, 1f) * strength,
+                    uiDesaturation = (1f - Mathf.Clamp01(profile.uiSaturation)) * strength,
+                    uiContrastDelta = (Mathf.Clamp(profile.uiContrast, .5f, 1.5f) - 1f) * strength,
                     weightedSoft = new Vector2(soft, soft * Mathf.Clamp(profile.softRadius, 0f, 12f)),
                     weightedGrain = new Vector2(grain, grain * Mathf.Clamp01(profile.grainStrength)),
                     monochrome = grain * Mathf.Clamp01(profile.grainMonochrome),
@@ -212,8 +233,11 @@ namespace Ossastra.WorldRendering.SideView
                     bloomRadius = Mathf.Lerp(from.bloomRadius, to.bloomRadius, t),
                     fogDensity = Mathf.Lerp(from.fogDensity, to.fogDensity, t),
                     farFogDensity = Mathf.Lerp(from.farFogDensity, to.farFogDensity, t),
+                    weightedShadowFog = Mathf.Lerp(from.weightedShadowFog, to.weightedShadowFog, t),
                     weightedFogColor = Vector4.Lerp(from.weightedFogColor, to.weightedFogColor, t),
                     weightedPortraitTint = Vector4.Lerp(from.weightedPortraitTint, to.weightedPortraitTint, t),
+                    uiDesaturation = Mathf.Lerp(from.uiDesaturation, to.uiDesaturation, t),
+                    uiContrastDelta = Mathf.Lerp(from.uiContrastDelta, to.uiContrastDelta, t),
                     weightedSoft = Vector2.Lerp(from.weightedSoft, to.weightedSoft, t),
                     weightedGrain = Vector2.Lerp(from.weightedGrain, to.weightedGrain, t),
                     monochrome = Mathf.Lerp(from.monochrome, to.monochrome, t),
@@ -238,6 +262,8 @@ namespace Ossastra.WorldRendering.SideView
                 float tintScale = weightedFogColor.w > 0f ? 1f / weightedFogColor.w : 0f;
                 grade.SetVector(FogId, new Vector4(weightedFogColor.x * tintScale, weightedFogColor.y * tintScale,
                     weightedFogColor.z * tintScale, fogDensity));
+                if (grade.HasProperty(ShadowFogId))
+                    grade.SetFloat(ShadowFogId, fogDensity > 0f ? weightedShadowFog / fogDensity : 0f);
                 float radius = weightedSoft.x > 0f ? weightedSoft.y / weightedSoft.x : 0f;
                 grade.SetVector(SoftId, new Vector4(weightedSoft.x, radius, 0f, 0f));
                 grade.SetFloat(FarId, farFogDensity);

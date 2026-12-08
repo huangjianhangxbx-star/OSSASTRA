@@ -12,6 +12,7 @@ namespace Ossastra.SideView.TerrainLab
         public struct Quad
         {
             public Rect bounds, uv;
+            public byte fadeVertices;
             [SerializeField] private bool transformed;
             [SerializeField] private Vector3 lowerLeft, upperLeft, upperRight, lowerRight;
             [SerializeField] private bool flipX, flipY;
@@ -70,7 +71,8 @@ namespace Ossastra.SideView.TerrainLab
             {
                 int index = vertices.Count;
                 quad.Append(vertices, uv);
-                for (int i = 0; i < 4; i++) colors.Add(new Color32(255, 255, 255, 255));
+                for (int i = 0; i < 4; i++) colors.Add(new Color32(255, 255, 255,
+                    (quad.fadeVertices & (1 << i)) == 0 ? (byte)255 : (byte)0));
                 triangles.Add(index); triangles.Add(index + 1); triangles.Add(index + 2);
                 triangles.Add(index); triangles.Add(index + 2); triangles.Add(index + 3);
             }

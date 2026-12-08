@@ -270,8 +270,7 @@ namespace Ossastra.Commerce.Runtime
                     // 直接测试正式横版地图时用现有库存播种和手槽绑定，完全跳过存档路径。
                     if (Application.isPlaying &&
                         Ossastra.SideView.Slice.SideViewSliceSessionFlow.Instance == null &&
-                        Ossastra.SideView.Slice.SliceSceneCatalog.GameplayScenes.Any(scene =>
-                            scene.Path == gameObject.scene.path && scene.MapId == mapId))
+                        Ossastra.SideView.Slice.FormalSideViewScene.AllowsEditorMapPreview(gameObject.scene, mapId))
                     {
                         session.SetActiveMap(mapId);
                         editorInventoryPreview = true;

@@ -215,8 +215,15 @@ namespace Ossastra.WorldRendering.SideView.Editor
             EditorGUILayout.LabelField("空气与柔化", EditorStyles.boldLabel);
             Draw(nameof(SceneAtmosphereProfileSO.fogColor), "雾色");
             Draw(nameof(SceneAtmosphereProfileSO.fogDensity), "全景薄雾", "线性世界颜色的混合量。");
+            Draw(nameof(SceneAtmosphereProfileSO.shadowFogResponse), "暗部受雾",
+                "近黑描边与剪影参与全景薄雾的比例。0 保留原黑色保护，1 让近黑处与中间调按同等比例受雾。");
             Draw(nameof(SceneAtmosphereProfileSO.softAmount), "柔化混合", "与轻度柔化颜色的低幅混合量。");
             Draw(nameof(SceneAtmosphereProfileSO.softRadius), "柔化半径（像素）", "按输出画面像素计，0 关闭柔化。");
+
+            EditorGUILayout.Space(5f);
+            EditorGUILayout.LabelField("UI 装饰调色", EditorStyles.boldLabel);
+            Draw(nameof(SceneAtmosphereProfileSO.uiSaturation), "饱和度", "1 保持原色，0 变为灰度。");
+            Draw(nameof(SceneAtmosphereProfileSO.uiContrast), "对比度", "1 保持原对比度，调高加重明暗层次。");
 
             EditorGUILayout.Space(5f);
             EditorGUILayout.LabelField("光与颗粒", EditorStyles.boldLabel);

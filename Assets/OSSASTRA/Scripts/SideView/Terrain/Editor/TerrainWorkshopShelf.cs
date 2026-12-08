@@ -21,7 +21,7 @@ namespace Ossastra.SideView.TerrainWorkshop
         private string importMessage;
         private TerrainRule selectedVariant;
         private int stateFilter, previewBackground;
-        private bool libraryExpanded = true, onlyFavorites, filtersExpanded, sourceExpanded;
+        private bool libraryExpanded = true, onlyFavorites, filtersExpanded, sourceExpanded = true, advancedRules;
         private bool cropMode, detailsExpanded;
         private TerrainKit[] referencedKits;
         private float tileWidth = 76;
@@ -43,7 +43,7 @@ namespace Ossastra.SideView.TerrainWorkshop
             Item = art;
         }
 
-        public void DrawLibrary(TerrainLibrary library, TerrainKit kit, Action changed)
+        public void DrawLibrary(TerrainLibrary library, TerrainKit kit, Action changed, bool showItem = true)
         {
             libraryExpanded = EditorGUILayout.Foldout(libraryExpanded, "素材库", true, EditorStyles.foldoutHeader);
             if (!libraryExpanded) return;
@@ -79,13 +79,24 @@ namespace Ossastra.SideView.TerrainWorkshop
 
             if (GUILayout.Button("添加 Project 中选中的原创 Sprite／图片／文件夹"))
                 importMessage = TerrainWorkshopArtImport.ImportSelection(library, Select);
+            using (new EditorGUI.DisabledScope(Item == null || !visible.Contains(Item)))
+            {
+                if (GUILayout.Button(new GUIContent("将选中素材移出当前库", "仅移除此素材库的收录。原文件、规则和地图中的实例都会保留，可撤销。")))
+                {
+                    Undo.RecordObject(library, "将素材移出当前库");
+                    library.items = items.Where(item => item != Item).ToArray();
+                    EditorUtility.SetDirty(library);
+                    importMessage = $"已从「{library.name}」移出「{Item.name}」，可用 Ctrl+Z 撤销。";
+                    Select(null);
+                }
+            }
             if (!string.IsNullOrEmpty(importMessage))
                 EditorGUILayout.LabelField(importMessage, EditorStyles.wordWrappedMiniLabel);
-            if (Item != null)
+            if (showItem && Item != null)
                 DrawSelection(library, kit, changed);
         }
 
-        public void DrawCalibration(TerrainKit kit, Action changed, Action preview = null)
+        public void DrawCalibration(TerrainKit kit, TerrainLibrary library, Action openLibrary, Action changed, Action preview = null)
         {
             if (dragKit != null && dragKit != kit) EndDrag(false, changed);
             EditorGUILayout.LabelField("套件校准", EditorStyles.boldLabel);
@@ -95,13 +106,59 @@ namespace Ossastra.SideView.TerrainWorkshop
                 return;
             }
             DrawKitState(kit, changed);
+            EditorGUI.BeginChangeCheck();
+            float outset=EditorGUILayout.Slider("饰边外扩（格）",kit.borderOutset,0,.22f);
+            advancedRules = EditorGUILayout.Foldout(advancedRules, "高级策略开关", true);
+            bool varyRuns = advancedRules ? EditorGUILayout.Toggle("连续边抑制重复", kit.varyRuns) : kit.varyRuns;
+            bool blocks = advancedRules ? EditorGUILayout.Toggle("完整构件接边", kit.fitSolidBlocks) : kit.fitSolidBlocks;
+            int seed = EditorGUILayout.DelayedIntField("序列种子", kit.sequenceSeed);
+            int cap = EditorGUILayout.IntSlider("同图连续上限（0 沿用旧规则）", kit.maxConsecutive, 0, 8);
+            var blockArt = kit.blockArt;
+            bool joinWalls = kit.joinWalls;
+            float jointLength = kit.jointLength, jointSource = kit.jointSource;
+            var corners = new TerrainArt[4];
+            if (kit.jointCorners != null) Array.Copy(kit.jointCorners, corners, Math.Min(4, kit.jointCorners.Length));
+            var blockCells = kit.blockCells;
+            var blockView = kit.blockView;
+            float exposedWidth = kit.exposedWidth;
+            if (blocks) {
+                blockView = (TerrainKit.BlockView)EditorGUILayout.Popup("整块显示", (int)blockView,
+                    new[] { "外露轮廓", "原图对照", "可见区域" });
+                exposedWidth = EditorGUILayout.Slider("外露宽度（格）", exposedWidth, .05f, .5f);
+                if (advancedRules) joinWalls = EditorGUILayout.Toggle("贴墙端头续接", joinWalls);
+                if (joinWalls) {
+                    jointLength = EditorGUILayout.Slider("接墙退让（格）", jointLength, .1f, .49f);
+                    jointSource = EditorGUILayout.Slider("直纹采样中心", jointSource, .2f, .8f);
+                    EditorGUILayout.LabelField("共享标定 · 可选专用角件（按空气方向）");
+                    string[] labels = { "左下", "右下", "左上", "右上" };
+                    for (int i = 0; i < 4; i++)
+                        corners[i] = (TerrainArt)EditorGUILayout.ObjectField(labels[i], corners[i], typeof(TerrainArt), false);
+                }
+                blockArt = (TerrainArt)EditorGUILayout.ObjectField("整块素材",blockArt,typeof(TerrainArt),false);
+                blockCells = EditorGUILayout.Vector2IntField("占用实体（格）", blockCells);
+                if (Item != null && GUILayout.Button("使用素材架当前整图")) { blockArt = Item; GUI.changed = true; }
+            }
+            if (EditorGUI.EndChangeCheck()) {
+                Undo.RecordObject(kit,"修改完整构件标定");
+                kit.borderOutset=outset;
+                kit.varyRuns=varyRuns;
+                kit.sequenceSeed=seed; kit.maxConsecutive=cap;
+                kit.fitSolidBlocks = blocks;
+                kit.blockView = blockView;
+                kit.exposedWidth = exposedWidth;
+                kit.blockArt = blockArt;
+                kit.joinWalls = joinWalls; kit.jointLength = jointLength; kit.jointSource = jointSource; kit.jointCorners = corners;
+                kit.blockCells = new Vector2Int(Mathf.Clamp(blockCells.x,1,64),Mathf.Clamp(blockCells.y,1,64));
+                Notify(kit,changed);
+            }
             for (int row = 0; row < Slots.Length; row += 3)
             {
                 using (new EditorGUILayout.HorizontalScope())
                     for (int i = row; i < Math.Min(row + 3, Slots.Length); i++)
                         DrawSlot(kit, Slots[i], changed);
             }
-            var rule = DrawVariants(kit, changed);
+            if (Item != null && GUILayout.Button("将「" + Item.name + "」加入 " + Label(Slot) + " 候选")) AssignSelected(kit, Slot, changed);
+            var rule = DrawVariants(kit, library, openLibrary, changed);
             if (rule == null || rule.art == null)
             {
                 if (Slot == TerrainSlot.Fill)
@@ -121,18 +178,57 @@ namespace Ossastra.SideView.TerrainWorkshop
             return kit.Rule(slot);
         }
 
-        private TerrainRule DrawVariants(TerrainKit kit, Action changed)
+        private TerrainRule DrawVariants(TerrainKit kit, TerrainLibrary library, Action openLibrary, Action changed)
         {
             var active = ActiveRule(kit, Slot);
             if (active == null || Slot == TerrainSlot.Fill || Slot == TerrainSlot.Attached || Slot == TerrainSlot.Cap)
                 return active;
 
             var options = kit.rules.Where(rule => rule != null && rule.slot == Slot).ToArray();
-            var names = options.Select((rule, i) => $"{i + 1}. {(rule.art != null ? rule.art.name : "空")}").ToArray();
-            selectedVariant = options[EditorGUILayout.Popup("当前变体", Array.IndexOf(options, active), names)];
-            using (new EditorGUI.DisabledScope(Item == null || options.Any(rule => rule.art == Item)))
+            EditorGUILayout.LabelField(Label(Slot) + " · 已有变体", EditorStyles.boldLabel);
+            selectedVariant = active;
+            int columns = Mathf.Max(1, Mathf.FloorToInt((EditorGUIUtility.currentViewWidth-50)/90));
+            for (int start=0; start<options.Length; start+=columns)
             {
-                if (GUILayout.Button("将选中素材添加为变体"))
+                using var row = new EditorGUILayout.HorizontalScope();
+                for (int i=start; i<Math.Min(start+columns, options.Length); i++)
+                {
+                    var rule=options[i];
+                    var rect=GUILayoutUtility.GetRect(82,60,GUILayout.Width(82));
+                    if (rule.art!=null) DrawArt(rect,rule.art,false,0);
+                    else GUI.Label(rect,"空槽");
+                    if (rule==selectedVariant) StrokeRect(rect,Color.cyan);
+                    if (GUI.Button(rect,new GUIContent("",rule.art!=null?rule.art.name:"空槽"),GUIStyle.none))
+                        selectedVariant=rule;
+                }
+            }
+            var choices = (library?.items ?? Array.Empty<TerrainArt>()).Where(a => a != null).Distinct().ToArray();
+            var source = Selection.activeObject;
+            var matches = choices.Where(a => a == source || (source is Sprite && a.sprite == source)
+                || (source is Texture2D && a.Image == source)).ToArray();
+            if (source is Texture2D || source is Sprite || source is TerrainArt)
+            {
+                if (matches.Length > 0)
+                    onlyProjectCrops = GUILayout.Toggle(onlyProjectCrops,"只看 Project 所选素材的裁片");
+                if (matches.Length == 0) EditorGUILayout.LabelField("Project 所选素材尚未收录到当前库。", EditorStyles.miniLabel);
+            }
+            if (Item != null && !choices.Contains(Item)) choices = choices.Append(Item).ToArray();
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label("从素材库点图添加", EditorStyles.boldLabel);
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("管理当前主题素材库", EditorStyles.miniButton))
+                {
+                    libraryExpanded = true;
+                    openLibrary();
+                }
+            }
+            var shown = onlyProjectCrops && matches.Length>0 ? matches : choices;
+            DrawGrid(shown,true);
+            bool duplicate = Item != null && options.Any(rule => rule.art == Item);
+            using (new EditorGUI.DisabledScope(Item == null || !shown.Contains(Item) || duplicate))
+            {
+                if (GUILayout.Button(Item == null || !shown.Contains(Item) ? "先点选上方素材缩略图" : duplicate ? "此图件已是当前槽位的变体" : "将「"+Item.name+"」添加到「" + Label(Slot) + "」变体"))
                 {
                     Undo.RecordObject(kit, "添加地形变体");
                     var added = JsonUtility.FromJson<TerrainRule>(JsonUtility.ToJson(selectedVariant));
@@ -206,8 +302,12 @@ namespace Ossastra.SideView.TerrainWorkshop
         public static string FindUses(TerrainArt art, TerrainKit kit)
         {
             if (art == null || kit == null) return "";
-            return string.Join("、", (kit.rules ?? Array.Empty<TerrainRule>())
-                .Where(rule => rule != null && rule.art == art).Select(rule => Label(rule.slot)).Distinct());
+            var uses = (kit.rules ?? Array.Empty<TerrainRule>()).Where(r => r != null && r.art == art).Select(r => Label(r.slot)).Distinct().ToList();
+            if (kit.blockArt == art) uses.Add("整块石台");
+            string[] quadrants = { "左下", "右下", "左上", "右上" };
+            for (int i = 0; kit.jointCorners != null && i < Math.Min(4, kit.jointCorners.Length); i++)
+                if (kit.jointCorners[i] == art) uses.Add(quadrants[i] + "空气侧接头");
+            return string.Join("、", uses);
         }
 
         private static string Filter(string label, string before, TerrainArt[] items, Func<TerrainArt, string> value)
@@ -233,20 +333,22 @@ namespace Ossastra.SideView.TerrainWorkshop
 
         private static bool Contains(string value, string word) => value?.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0;
 
-        private void DrawGrid(TerrainArt[] visible)
+        private bool onlyProjectCrops;
+        private Vector2 variantGridScroll;
+        private void DrawGrid(TerrainArt[] visible, bool variantPicker=false)
         {
-            float usable = PanelWidth > 0 ? PanelWidth : EditorGUIUtility.currentViewWidth;
+            float usable = !variantPicker && PanelWidth > 0 ? PanelWidth : EditorGUIUtility.currentViewWidth;
             int columns = Mathf.Max(1, Mathf.FloorToInt((usable - 30) / (tileWidth + 5)));
             float rowHeight = tileWidth + 18;
             int rows = (visible.Length + columns - 1) / columns;
             float height = Mathf.Min(190, rows * rowHeight + 5);
             var full = new Rect(0, 0, columns * (tileWidth + 5), rows * rowHeight);
             var area = GUILayoutUtility.GetRect(0, height, GUILayout.ExpandWidth(true));
-            using (var view = new GUI.ScrollViewScope(area, scroll, full))
+            using (var view = new GUI.ScrollViewScope(area, variantPicker ? variantGridScroll : scroll, full))
             {
-                scroll = view.scrollPosition;
-                int rowStart = Mathf.Max(0, Mathf.FloorToInt(scroll.y / rowHeight) - 1);
-                int rowEnd = Mathf.Min(rows, Mathf.CeilToInt((scroll.y + height) / rowHeight) + 1);
+                if (variantPicker) variantGridScroll=view.scrollPosition; else scroll=view.scrollPosition;
+                int rowStart = Mathf.Max(0, Mathf.FloorToInt(view.scrollPosition.y / rowHeight) - 1);
+                int rowEnd = Mathf.Min(rows, Mathf.CeilToInt((view.scrollPosition.y + height) / rowHeight) + 1);
                 for (int i = rowStart * columns; i < Math.Min(rowEnd * columns, visible.Length); i++)
                 {
                     var card = new Rect(i % columns * (tileWidth + 5), i / columns * rowHeight, tileWidth, rowHeight - 3);
@@ -286,7 +388,7 @@ namespace Ossastra.SideView.TerrainWorkshop
             }
         }
 
-        private void DrawSelection(TerrainLibrary library, TerrainKit kit, Action changed)
+        public void DrawSelection(TerrainLibrary library, TerrainKit kit, Action changed, bool editable = false)
         {
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -298,8 +400,6 @@ namespace Ossastra.SideView.TerrainWorkshop
                     else favorites.Add(key);
                     EditorPrefs.SetString(FavoriteKey, string.Join("\n", favorites));
                 }
-                using (new EditorGUI.DisabledScope(kit == null))
-                    if (GUILayout.Button("放入 " + Label(Slot))) AssignSelected(kit, Slot, changed);
             }
             sourceExpanded = EditorGUILayout.Foldout(sourceExpanded, Item.name + " · 原页与裁片", true);
             if (!sourceExpanded) return;
@@ -327,7 +427,7 @@ namespace Ossastra.SideView.TerrainWorkshop
             if (use.Length > 0) EditorGUILayout.LabelField("当前套件使用  " + use, EditorStyles.wordWrappedMiniLabel);
             if (!string.IsNullOrWhiteSpace(Item.origin)) EditorGUILayout.LabelField("来源  " + Item.origin, EditorStyles.wordWrappedMiniLabel);
             detailsExpanded = EditorGUILayout.Foldout(detailsExpanded, "分类与套件引用", true);
-            if (detailsExpanded) DrawItemDetails();
+            if (detailsExpanded) DrawItemDetails(editable);
             string path = AssetDatabase.GetAssetPath(Item.sprite != null ? (UnityEngine.Object)Item.sprite : Item.texture);
             if (string.IsNullOrEmpty(path)) return;
             using (new EditorGUILayout.HorizontalScope())
@@ -336,6 +436,7 @@ namespace Ossastra.SideView.TerrainWorkshop
                 if (GUILayout.Button("打开源文件位置")) EditorUtility.RevealInFinder(System.IO.Path.GetFullPath(path));
             }
             if (texture == null) return;
+            if (!editable) return;
             cropMode = GUILayout.Toggle(cropMode, "从原页拖框建裁片", EditorStyles.miniButton);
             if (cropMode)
             {
@@ -344,8 +445,10 @@ namespace Ossastra.SideView.TerrainWorkshop
             }
         }
 
-        private void DrawItemDetails()
+        private void DrawItemDetails(bool editable)
         {
+            using (new EditorGUI.DisabledScope(!editable))
+            {
             string nextTheme = EditorGUILayout.DelayedTextField("主题", Item.theme ?? "");
             string nextPurpose = EditorGUILayout.DelayedTextField("用途", Item.purpose ?? "");
             string nextOrigin = EditorGUILayout.DelayedTextField("来源说明", Item.origin ?? "");
@@ -357,6 +460,7 @@ namespace Ossastra.SideView.TerrainWorkshop
                 Item.purpose = nextPurpose.Trim();
                 Item.origin = nextOrigin.Trim();
                 EditorUtility.SetDirty(Item);
+            }
             }
             if (GUILayout.Button("查找引用此图件的套件", EditorStyles.miniButton))
                 referencedKits = AssetDatabase.FindAssets("t:TerrainKit", new[] { "Assets" })
@@ -427,6 +531,9 @@ namespace Ossastra.SideView.TerrainWorkshop
 
         private void DrawSlot(TerrainKit kit, TerrainSlot slot, Action changed)
         {
+            if (GUILayout.Button("查看参考 · " + Label(slot)))
+                TerrainRequirementWindow.Open(kit, "shape." + slot, Label(slot));
+
             var rule = ActiveRule(kit, slot);
             string state = rule?.art != null ? "● " : slot == TerrainSlot.Fill ? "◐ " : "○ ";
             var area = GUILayoutUtility.GetRect(0, 24, GUILayout.ExpandWidth(true));
@@ -567,9 +674,17 @@ namespace Ossastra.SideView.TerrainWorkshop
         private static void DrawRuleFields(TerrainKit kit, TerrainRule rule, Action changed)
         {
             EditorGUI.BeginChangeCheck();
-            int mode = Mathf.Clamp((int)rule.placement, 0, 2);
-            var placement = (TerrainPlacement)EditorGUILayout.Popup("铺设方式", mode,
-                new[] { "重复边带", "完整跨格构件", "附着散布" });
+            var placement = rule.placement;
+            if (rule.slot == TerrainSlot.Attached)
+                placement = (TerrainPlacement)EditorGUILayout.Popup("铺设方式", (int)placement,
+                    new[] { "沿边重复，端部可裁切", "只放完整件", "沿边散布" });
+            else if (rule.slot == TerrainSlot.Top || rule.slot == TerrainSlot.Ceiling ||
+                     rule.slot == TerrainSlot.Left || rule.slot == TerrainSlot.Right)
+            {
+                int mode = placement == TerrainPlacement.Whole ? 1 : 0;
+                int next = EditorGUILayout.Popup("边端处理", mode, new[] { "铺到边端，允许裁切", "只放完整件，余段留空" });
+                if (next != mode) placement = next == 1 ? TerrainPlacement.Whole : TerrainPlacement.Repeat;
+            }
             float start = Mathf.Clamp(EditorGUILayout.DelayedFloatField("连接起点", rule.start), 0, Mathf.Max(0, rule.end - .02f));
             float end = Mathf.Clamp(EditorGUILayout.DelayedFloatField("连接终点", rule.end), Mathf.Min(1, start + .02f), 1);
             float anchor = Mathf.Clamp01(EditorGUILayout.DelayedFloatField("贴附线", rule.anchor));
@@ -606,7 +721,7 @@ namespace Ossastra.SideView.TerrainWorkshop
             }
         }
 
-        private static Rect DrawArt(Rect area, TerrainArt item, bool full, int background)
+        internal static Rect DrawArt(Rect area, TerrainArt item, bool full, int background)
         {
             if (Event.current.type == EventType.Repaint)
             {

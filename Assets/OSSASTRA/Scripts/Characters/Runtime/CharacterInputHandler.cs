@@ -154,7 +154,7 @@ namespace Ossastra.Characters
         public void RegisterPointerRegion(object owner, Rect region) { pointerRegions[owner] = region; }
         public void RemovePointerRegion(object owner) { pointerRegions.Remove(owner); }
 
-        private bool IsPointerBlocked(Vector2 pointer)
+        internal bool IsPointerBlocked(Vector2 pointer)
         {
             if (EventSystem.current != null)
             {

@@ -18,7 +18,7 @@ namespace Ossastra.WorldRendering.SideView
         [SerializeField] private SideViewAceLighting lighting;
         [SerializeField] private RawImage preview;
         [SerializeField] private SideViewCharacterRendering characters;
-        [SerializeField] private Text innerLabel, outerLabel, colorLabel;
+        [SerializeField] private Text innerLabel, outerLabel, colorLabel, backlightLabel;
         private static readonly int PreviewSource = Shader.PropertyToID("_AcePreviewSource");
         private static readonly int PreviewDirection = Shader.PropertyToID("_AcePreviewDirection");
         private Material previewMaterial;
@@ -50,8 +50,33 @@ namespace Ossastra.WorldRendering.SideView
 
         public void CycleColor()
         {
-            colorIndex = (colorIndex + 1) % 4;
-            var setting = colorIndex == 3 ? new Vector4(3, .55f, .55f, .55f) : new Vector4(colorIndex, 0, 0, 0);
+            SetBacklightPreview(0);
+            SetColorDiagnostic((colorIndex + 1) % 4);
+        }
+
+        public void CycleBacklight()
+        {
+            if (characters == null) return;
+            SetColorDiagnostic(0);
+            SetBacklightPreview((characters.AceBacklightPreview + 1) % 4);
+        }
+
+        private void SetBacklightPreview(int mode)
+        {
+            if (characters != null) characters.SetAceBacklightPreview(mode);
+            if (backlightLabel != null) backlightLabel.text = mode switch
+            {
+                1 => "角色背光 · 低光",
+                2 => "角色背光 · 左上",
+                3 => "角色背光 · 右上",
+                _ => "角色背光 · 关闭"
+            };
+        }
+
+        private void SetColorDiagnostic(int mode)
+        {
+            colorIndex = mode;
+            var setting = mode == 3 ? new Vector4(3, .55f, .55f, .55f) : new Vector4(mode, 0, 0, 0);
             if (characters != null) characters.SetAceColorDiagnostic(setting);
             if (colorLabel != null) colorLabel.text = colorIndex switch
             {
@@ -135,9 +160,8 @@ namespace Ossastra.WorldRendering.SideView
 
             if (!open)
             {
-                if (characters != null) characters.SetAceColorDiagnostic(Vector4.zero);
-                colorIndex = 0;
-                if (colorLabel != null) colorLabel.text = "色彩诊断 · 实际灯光";
+                SetColorDiagnostic(0);
+                SetBacklightPreview(0);
                 ClearPreview();
                 return;
             }

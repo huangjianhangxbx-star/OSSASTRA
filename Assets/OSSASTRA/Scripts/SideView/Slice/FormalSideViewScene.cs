@@ -30,6 +30,18 @@ namespace Ossastra.SideView.Slice
         [SerializeField] private SideViewRenderComparison rendering;
 
         public const string StartingDiveActor = "temporary-b";
+        public const string MapFolder = "Assets/OSSASTRA/RealGameResource/MAP/游戏地图";
+
+#if UNITY_EDITOR
+        internal static bool AllowsEditorMapPreview(Scene scene, string mapId)
+        {
+            if (SliceSceneCatalog.GameplayScenes.Any(spec => spec.Path == scene.path && spec.MapId == mapId))
+                return true;
+            return !string.IsNullOrWhiteSpace(mapId) &&
+                scene.path.StartsWith(MapFolder + "/", StringComparison.Ordinal) &&
+                FindActive<FormalSideViewScene>(scene) != null;
+        }
+#endif
 
         private void Start()
         {

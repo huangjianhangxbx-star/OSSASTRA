@@ -1,0 +1,205 @@
+#pragma kernel InitializeRows
+#pragma kernel ConnectRows
+#pragma kernel NearestInRows
+#pragma kernel NearestInColumns
+#pragma kernel Preview
+
+// Two separate graphs, even when the projected characters overlap. Coordinates are raster-oriented.
+#define TILE 512
+#define PLANE (TILE * TILE + 1)
+#define SOLID 0xffffffffu
+#define GROUP_COLUMNS 4
+
+Texture2D<float4> _Coverage;
+globallycoherent RWStructuredBuffer<uint> _Parents;
+RWStructuredBuffer<int> _RowSeeds;
+RWTexture2D<float4> _ContourOutput;
+Texture2D<float4> _ContourField;
+RWTexture2D<float4> _ContourPreview;
+float4 _RasterSize[2];
+float4 _ContourModes;
+int _ActiveTiles;
+float _ShapeThreshold;
+
+uint ExteriorRoot(uint slot) { return PLANE * slot; }
+uint CellIndex(uint slot, uint2 cell) { return ExteriorRoot(slot) + 1 + cell.y * TILE + cell.x; }
+uint2 AtlasCell(uint slot, uint2 cell) { return uint2(slot * TILE + cell.x, cell.y); }
+uint RowIndex(uint slot, uint2 cell) { return slot * TILE * TILE + cell.y * TILE + cell.x; }
+bool Active(uint slot) { return (_ActiveTiles & (1 << slot)) != 0; }
+
+[numthreads(32, 1, 1)]
+void InitializeRows(uint3 id : SV_DispatchThreadID)
+{
+    uint y = id.x, slot = id.z;
+    if (!Active(slot)) return;
+    uint outside = ExteriorRoot(slot);
+    if (y == 0) _Parents[outside] = outside;
+    uint run = SOLID;
+    for (uint x = 0; x < TILE; x++)
+    {
+        uint cell = CellIndex(slot, uint2(x, y));
+        bool air = _Coverage.Load(int3(AtlasCell(slot, uint2(x, y)), 0)).a < _ShapeThreshold;
+        if (!air) run = SOLID;
+        else if (run == SOLID) run = (x == 0 || y == 0 || y == TILE - 1) ? outside : cell;
+        _Parents[cell] = run;
+        if (x == TILE - 1 && run != SOLID && run != outside) _Parents[run] = outside;
+    }
+}
+
+// All links decrease strictly. Linking a root that raced only retries, without waiting for another lane.
+uint ReadAtomic(uint cell)
+{
+    uint parent;
+    InterlockedOr(_Parents[cell], 0, parent);
+    return parent;
+}
+
+uint FindForUnion(uint cell)
+{
+    uint parent = ReadAtomic(cell);
+    while (parent < cell)
+    {
+        uint grandparent = ReadAtomic(parent);
+        if (grandparent == parent) return parent;
+        uint ignored;
+        InterlockedCompareExchange(_Parents[cell], parent, grandparent, ignored);
+        cell = parent;
+        parent = grandparent;
+    }
+    return parent;
+}
+
+[numthreads(16, 16, 1)]
+void ConnectRows(uint3 id : SV_DispatchThreadID)
+{
+    uint slot = id.z;
+    if (!Active(slot) || id.y == 0) return;
+    uint a = CellIndex(slot, id.xy);
+    uint b = a - TILE;
+    uint rootA = FindForUnion(a);
+    uint rootB = FindForUnion(b);
+    if (rootA == SOLID || rootB == SOLID) return;
+
+    while (rootA != rootB)
+    {
+        uint higher = max(rootA, rootB);
+        uint lower = min(rootA, rootB);
+        uint previous;
+        InterlockedCompareExchange(_Parents[higher], higher, lower, previous);
+        if (previous == higher) return;
+        rootA = FindForUnion(previous);
+        rootB = FindForUnion(lower);
+    }
+}
+
+bool IsExterior(uint slot, uint2 cell)
+{
+    uint root = CellIndex(slot, cell);
+    uint parent = _Parents[root];
+    while (parent < root)
+    {
+        root = parent;
+        parent = _Parents[root];
+    }
+    return parent == ExteriorRoot(slot);
+}
+
+// For each fixed x and each y, the two scans give the exact horizontal nearest exterior seed.
+[numthreads(32, 1, 1)]
+void NearestInRows(uint3 id : SV_DispatchThreadID)
+{
+    uint y = id.x, slot = id.z;
+    if (!Active(slot)) return;
+    int seed = -1;
+    for (int x = 0; x < TILE; x++)
+    {
+        uint2 cell = uint2(x, y);
+        if (IsExterior(slot, cell)) seed = x;
+        _RowSeeds[RowIndex(slot, cell)] = seed;
+    }
+
+    seed = -1;
+    for (int x = TILE - 1; x >= 0; x--)
+    {
+        uint index = RowIndex(slot, uint2(x, y));
+        int left = _RowSeeds[index];
+        if (left == x) seed = x;
+        if (seed >= 0 && (left < 0 || seed - x < x - left)) _RowSeeds[index] = seed;
+    }
+}
+
+groupshared int Vertex[GROUP_COLUMNS * TILE];
+groupshared float Intersection[GROUP_COLUMNS * TILE];
+
+// Lower envelope of (vertical distance)^2 + (nearest horizontal distance)^2 for each column.
+[numthreads(GROUP_COLUMNS, 1, 1)]
+void NearestInColumns(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
+{
+    uint slot = id.z;
+    if (!Active(slot)) return;
+    int x = id.x, baseIndex = lane.x * TILE, last = -1;
+    float ratio = _RasterSize[slot].x / max(1e-8, _RasterSize[slot].y);
+    for (int y = 0; y < TILE; y++)
+    {
+        int seed = _RowSeeds[RowIndex(slot, uint2(x, y))];
+        if (seed < 0) continue;
+        float cost = (x - seed) * ratio;
+        float crossing = -1e10;
+        while (last >= 0)
+        {
+            int other = Vertex[baseIndex + last];
+            float otherCost = (x - _RowSeeds[RowIndex(slot, uint2(x, other))]) * ratio;
+            crossing = (cost * cost - otherCost * otherCost) / (2 * (y - other)) + (y + other) * .5;
+            if (crossing > Intersection[baseIndex + last]) break;
+            last--;
+        }
+        last++;
+        Vertex[baseIndex + last] = y;
+        Intersection[baseIndex + last] = last == 0 ? -1e10 : crossing;
+    }
+
+    int best = 0;
+    for (int y = 0; y < TILE; y++)
+    {
+        uint2 cell = uint2(x, y);
+        float2 nearest = -1;
+        if (last >= 0)
+        {
+            while (best < last && Intersection[baseIndex + best + 1] < y) best++;
+            int seedY = Vertex[baseIndex + best];
+            nearest = float2(_RowSeeds[RowIndex(slot, uint2(x, seedY))], seedY);
+        }
+        bool isExterior = nearest.x == x && nearest.y == y;
+        bool isSolid = _Parents[CellIndex(slot, cell)] == SOLID;
+        _ContourOutput[AtlasCell(slot, cell)] = float4(nearest, isExterior ? 1 : 0, isSolid ? 1 : 0);
+    }
+}
+
+bool IsExteriorSample(uint slot, int2 cell)
+{
+    return all(cell >= 0) && all(cell < TILE) && _ContourField.Load(int3(AtlasCell(slot, cell), 0)).z > .5;
+}
+
+[numthreads(16, 16, 1)]
+void Preview(uint3 id : SV_DispatchThreadID)
+{
+    uint slot = id.z;
+    uint2 cell = AtlasCell(slot, id.xy);
+    float output = 0;
+    if (Active(slot))
+    {
+        float mode = _ContourModes[slot];
+        float4 field = _ContourField.Load(int3(cell, 0));
+        if (mode == 1) output = _Coverage.Load(int3(cell, 0)).a;
+        else if (mode == 2) output = field.w;
+        else if (mode == 3) output = field.z;
+        else if (mode == 4)
+        {
+            int2 p = (int2)id.xy;
+            bool touchesAir = IsExteriorSample(slot, p + int2(-1, 0)) || IsExteriorSample(slot, p + int2(1, 0)) ||
+                IsExteriorSample(slot, p + int2(0, -1)) || IsExteriorSample(slot, p + int2(0, 1));
+            output = touchesAir ? field.w : 0;
+        }
+    }
+    _ContourPreview[cell] = float4(output.xxx, 1);
+}

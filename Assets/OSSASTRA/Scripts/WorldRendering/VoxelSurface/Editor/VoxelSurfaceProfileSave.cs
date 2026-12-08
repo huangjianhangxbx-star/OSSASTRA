@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace Ossastra.WorldRendering.VoxelSurface
 {
@@ -25,7 +26,9 @@ namespace Ossastra.WorldRendering.VoxelSurface
             public string bindingSignature;
             public string lookPath;
             public string lookFingerprint;
+            public string hybridScope;
         }
+        static VoxelSurfaceComparison hybridPlayOwner;
 
         static VoxelSurfaceProfileSave()
         {
@@ -37,7 +40,7 @@ namespace Ossastra.WorldRendering.VoxelSurface
 
         static void OnRequest(VoxelSurfaceComparison comparison, bool setDefault)
         {
-            if (comparison.ActiveLook != null)
+            if (comparison.ActiveLook != null || comparison.GetComponent<HybridVoxelSurfaceSession>() != null)
             {
                 if (setDefault) VoxelSurfaceLookSave.SetLookDefault(comparison);
                 else VoxelSurfaceLookSave.SaveFullLook(comparison, comparison.saveLookTarget == null ? "" : AssetDatabase.GetAssetPath(comparison.saveLookTarget));
@@ -54,7 +57,8 @@ namespace Ossastra.WorldRendering.VoxelSurface
         public static bool SaveCandidate(VoxelSurfaceComparison comparison, string verifiedPath)
         {
             if (comparison == null) return false;
-            if (comparison.ActiveLook != null) return VoxelSurfaceLookSave.SaveFullLook(comparison, verifiedPath);
+            if (comparison.ActiveLook != null || comparison.GetComponent<HybridVoxelSurfaceSession>() != null)
+                return VoxelSurfaceLookSave.SaveFullLook(comparison, verifiedPath);
             string path = (verifiedPath ?? "").Replace('\\', '/');
             if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase) ||
                 path.Contains("/../") || path.Contains("/./") || !AssetDatabase.IsValidFolder(System.IO.Path.GetDirectoryName(path).Replace('\\', '/')))
@@ -97,7 +101,8 @@ namespace Ossastra.WorldRendering.VoxelSurface
         public static bool SetBindingDefault(VoxelSurfaceComparison comparison)
         {
             if (comparison == null) return false;
-            if (comparison.ActiveLook != null) return VoxelSurfaceLookSave.SetLookDefault(comparison);
+            if (comparison.ActiveLook != null || comparison.GetComponent<HybridVoxelSurfaceSession>() != null)
+                return VoxelSurfaceLookSave.SetLookDefault(comparison);
             var candidate = comparison.LastSavedProfile != null ? comparison.LastSavedProfile : comparison.saveCandidateProfile;
             var path = candidate == null ? "" : AssetDatabase.GetAssetPath(candidate);
             if (candidate == null || candidate.settings == null || !EditorUtility.IsPersistent(candidate) ||
@@ -131,13 +136,18 @@ namespace Ossastra.WorldRendering.VoxelSurface
             var scene = comparison.gameObject.scene;
             var id = GlobalObjectId.GetGlobalObjectIdSlow(comparison);
             string path = AssetDatabase.GetAssetPath(candidate);
+            var hybrid = comparison.GetComponent<HybridVoxelSurfaceSession>();
+            string hybridScope = "";
+            if (hybrid != null && !HybridVoxelSurfaceSave.TryScope(comparison, hybrid, out hybridScope))
+                return Failure(comparison, "混合场景或默认目标无效，未登记默认请求。", path);
             if (!scene.IsValid() || string.IsNullOrEmpty(scene.path) || id.identifierType != 2 || id.targetObjectId == 0)
             { comparison.ReportLookSaveResult("组件没有稳定已保存场景身份，完整默认未固化。", path, null, false); return false; }
             if (!EditorApplication.isPlaying && !EditorApplication.isPlayingOrWillChangePlaymode)
                 return VoxelSurfaceLookSave.ApplyDefault(comparison, candidate, path);
             var pending = new PendingDefault { componentId = id.ToString(), scenePath = scene.path,
-                profilePath = AssetDatabase.GetAssetPath(candidate.responseProfile), bindingSignature = BindingSignature(comparison),
-                lookPath = path, lookFingerprint = fingerprint };
+                profilePath = AssetDatabase.GetAssetPath(candidate.responseProfile),
+                bindingSignature = hybrid == null ? BindingSignature(comparison) : "",
+                lookPath = path, lookFingerprint = fingerprint, hybridScope = hybridScope };
             string priorJson = SessionState.GetString(PendingKey, "");
             if (!string.IsNullOrEmpty(priorJson))
             {
@@ -146,6 +156,16 @@ namespace Ossastra.WorldRendering.VoxelSurface
                 { comparison.ReportLookSaveResult("已有另一绑定组待退出Play固化；未抢写该请求。", path, null, false); return false; }
             }
             SessionState.SetString(PendingKey, JsonUtility.ToJson(pending));
+            if (hybrid != null)
+            {
+                hybridPlayOwner = comparison;
+                EditorApplication.update -= CheckPendingHybridOwner;
+                EditorApplication.update += CheckPendingHybridOwner;
+                SceneManager.activeSceneChanged -= CancelPendingHybridSceneChange;
+                SceneManager.activeSceneChanged += CancelPendingHybridSceneChange;
+                HybridVoxelSurfaceSession.Deactivated -= CancelPendingHybridDisable;
+                HybridVoxelSurfaceSession.Deactivated += CancelPendingHybridDisable;
+            }
             comparison.ReportLookSaveResult("已登记完整默认请求：" + path + "；明确映射 " + comparison.MappedRendererCount +
                 " 对象；退出Play后验证材质与响应指纹再固化，当前尚未保存场景。", path, candidate, false);
             return true;
@@ -153,7 +173,37 @@ namespace Ossastra.WorldRendering.VoxelSurface
 
         static void OnPlayModeChanged(PlayModeStateChange state)
         {
+            if (state == PlayModeStateChange.ExitingPlayMode) DetachPendingHybridWatch();
             if (state == PlayModeStateChange.EnteredEditMode) EditorApplication.delayCall += () => ProcessPendingDefault();
+        }
+
+        static void CheckPendingHybridOwner()
+        {
+            var session = hybridPlayOwner == null ? null : hybridPlayOwner.GetComponent<HybridVoxelSurfaceSession>();
+            if (session == null || !session.OwnsActiveScene) CancelPendingHybrid();
+        }
+
+        static void CancelPendingHybridSceneChange(Scene before, Scene after) => CheckPendingHybridOwner();
+
+        static void CancelPendingHybridDisable(HybridVoxelSurfaceSession session)
+        {
+            if (session != null && session.comparison == hybridPlayOwner) CancelPendingHybrid();
+        }
+
+        static void CancelPendingHybrid()
+        {
+            SessionState.EraseString(PendingKey);
+            if (hybridPlayOwner != null)
+                hybridPlayOwner.ReportSaveResult("已切场或停用混合调试，取消待保存默认；候选保留。", "", null);
+            DetachPendingHybridWatch();
+        }
+
+        static void DetachPendingHybridWatch()
+        {
+            EditorApplication.update -= CheckPendingHybridOwner;
+            SceneManager.activeSceneChanged -= CancelPendingHybridSceneChange;
+            HybridVoxelSurfaceSession.Deactivated -= CancelPendingHybridDisable;
+            hybridPlayOwner = null;
         }
 
         public static bool ProcessPendingDefault()
@@ -168,6 +218,19 @@ namespace Ossastra.WorldRendering.VoxelSurface
             if (!string.IsNullOrEmpty(pending.lookPath))
             {
                 var look = AssetDatabase.LoadAssetAtPath<VoxelSurfaceLookSO>(pending.lookPath);
+                if (!string.IsNullOrEmpty(pending.hybridScope))
+                {
+                    // 一次性校验：切场、停用、目标换绑和dirty都取消，而不是后来悄悄写入。
+                    SessionState.EraseString(PendingKey);
+                    var hybrid = comparison == null ? null : comparison.GetComponent<HybridVoxelSurfaceSession>();
+                    if (!HybridVoxelSurfaceSave.TryScope(comparison, hybrid, out var identity) || identity != pending.hybridScope ||
+                        comparison.saveLookTarget != look || !VoxelSurfaceLookSave.PendingMatches(look, pending.lookFingerprint))
+                    {
+                        Debug.LogWarning("混合默认请求已过期，未修改场景或默认配置。");
+                        return false;
+                    }
+                    return VoxelSurfaceLookSave.ApplyDefault(comparison, look, pending.lookPath);
+                }
                 if (comparison == null || comparison.gameObject.scene.path != pending.scenePath || BindingSignature(comparison) != pending.bindingSignature ||
                     !VoxelSurfaceLookSave.PendingMatches(look, pending.lookFingerprint))
                 {

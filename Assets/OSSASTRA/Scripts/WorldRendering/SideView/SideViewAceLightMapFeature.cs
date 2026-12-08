@@ -2,6 +2,7 @@
  * 边界：不读取角色深度，不写相机颜色或深度，不驱动原 A/B 光照。 */
 using System;
 using System.Collections.Generic;
+using Ossastra.SideView.TerrainWorkshop;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
@@ -80,12 +81,54 @@ namespace Ossastra.WorldRendering.SideView
             private static readonly int Highlight = Shader.PropertyToID("_AceWriterHighlight");
             private static readonly int AmbientClear = Shader.PropertyToID("_AceWriterAmbientClear");
 
+            private readonly List<TerrainAtmosphereRegion> baseRegions = new();
+            private Texture2D regionTable;
+            private Color[] regionPixels;
+            private void PublishRegions(CommandBuffer cmd)
+            {
+                var root = TerrainAtmosphereRuntime.Find(camera);
+                baseRegions.Clear();
+                if (root && root.EffectiveAtmosphere.regions != null)
+                    foreach (var region in root.EffectiveAtmosphere.regions)
+                        if (region != null && region.controlsBaseLight && region.bounds.width > 0 && region.bounds.height > 0)
+                            baseRegions.Add(region);
+                cmd.SetGlobalInt("_AceRegionCount", baseRegions.Count);
+                if (baseRegions.Count == 0) return;
+                baseRegions.Sort((a,b) => a.priority != b.priority ? a.priority.CompareTo(b.priority) : string.CompareOrdinal(a.id,b.id));
+                bool dirty = !regionTable || regionTable.height != baseRegions.Count;
+                if (dirty)
+                {
+                    CoreUtils.Destroy(regionTable);
+                    regionTable = new Texture2D(3, baseRegions.Count, TextureFormat.RGBAFloat, false, true)
+                        { name = "ACE 基础光区域", hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Point };
+                    regionPixels = new Color[baseRegions.Count * 3];
+                }
+                for (int i = 0; i < baseRegions.Count; i++)
+                {
+                    var r = baseRegions[i];
+                    var bounds = new Color(r.bounds.xMin,r.bounds.yMin,r.bounds.xMax,r.bounds.yMax);
+                    var worldColor = r.baseLightPreset ? r.baseLightPreset.regionWorld : r.worldBase;
+                    var actorColor = r.baseLightPreset ? r.baseLightPreset.regionCharacter : r.characterBase;
+                    worldColor.a = Mathf.Max(0,r.feather);
+                    int j = i * 3;
+                    dirty |= regionPixels[j] != bounds || regionPixels[j+1] != worldColor || regionPixels[j+2] != actorColor;
+                    regionPixels[j] = bounds; regionPixels[j+1] = worldColor; regionPixels[j+2] = actorColor;
+                }
+                if (dirty) { regionTable.SetPixels(regionPixels); regionTable.Apply(false,false); }
+                cmd.SetGlobalTexture("_AceRegionTable", regionTable);
+                cmd.SetGlobalMatrix("_AceRegionToLocal", root.transform.worldToLocalMatrix);
+                cmd.SetGlobalVector("_AceCharacterBaseClear",(Vector4)owner.Ambient(true));
+            }
+
             private readonly SideViewAceLighting owner;
             private readonly Camera camera;
             private readonly SideViewRenderComparison comparison;
             private readonly Material writer;
             private readonly int writerPass, clearPass, edgePass;
             private readonly Group world = new Group("World", new[] { "Direction", "Highlight", "Bright", "Ambient" });
+            private readonly Group worldExposure = new Group("World", new[] { "Exposure" });
+            private readonly Group characterExposure = new Group("Character", new[] { "Exposure" });
+            private readonly int exposurePass;
             private readonly Group character = new Group("Character", new[] { "Direction", "Highlight", "Bright", "Ambient" });
             private readonly Group edges = new Group("", new[] { "EdgeVector", "EdgeEnergy" }, "Character");
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
@@ -103,6 +146,7 @@ namespace Ossastra.WorldRendering.SideView
                 writer = CoreUtils.CreateEngineMaterial(owner.Writer);
                 writerPass = writer.FindPass("AceLightMap");
                 clearPass = writer.FindPass("AceClearMaps");
+                exposurePass = writer.FindPass("AceLocalExposure");
                 edgePass = writer.FindPass("AceEdgeMaps");
                 renderPassEvent = RenderPassEvent.BeforeRenderingOpaques;
             }
@@ -164,6 +208,7 @@ namespace Ossastra.WorldRendering.SideView
                 var cmd = CommandBufferPool.Get("Side view C · projected light maps");
                 try
                 {
+                    PublishRegions(cmd);
                     int draws = DrawGroup(cmd, world, SideViewAceLightGroups.World, owner.Ambient(false), projection) +
                                 DrawGroup(cmd, character, SideViewAceLightGroups.Character, owner.Ambient(true), projection);
                     // 远景目标为 360p，直接复用灯图的世界投影矩阵。
@@ -193,11 +238,40 @@ namespace Ossastra.WorldRendering.SideView
 
             private int DrawGroup(CommandBuffer cmd, Group group, SideViewAceLightGroups groupFlag, Color ambient, Matrix4x4 projection)
             {
-                cmd.SetRenderTarget(group.Targets, BuiltinRenderTextureType.None);
-                cmd.SetViewport(new Rect(0f, 0f, width, height));
-                properties.SetVector(AmbientClear, (Vector4)ambient);
-                cmd.DrawProcedural(Matrix4x4.identity, writer, clearPass, MeshTopology.Triangles, 3, 1, properties);
-                return DrawLights(cmd, groupFlag, projection, writerPass);
+#if UNITY_EDITOR
+                if (UnityEditor.SceneManagement.EditorSceneManager.IsPreviewScene(camera.gameObject.scene))
+                {
+                    CoreUtils.SetRenderTarget(cmd, group.Maps[0], ClearFlag.Color, new Color(.5f, .5f, 0, 0));
+                    CoreUtils.SetRenderTarget(cmd, group.Maps[1], ClearFlag.Color, Color.clear);
+                    CoreUtils.SetRenderTarget(cmd, group.Maps[2], ClearFlag.Color, Color.clear);
+                    CoreUtils.SetRenderTarget(cmd, group.Maps[3], ClearFlag.Color, new Color(ambient.r, ambient.g, ambient.b, 1));
+                    cmd.SetRenderTarget(group.Targets, BuiltinRenderTextureType.None);
+                    cmd.SetViewport(new Rect(0f, 0f, width, height));
+                }
+                else
+#endif
+                {
+                    cmd.SetRenderTarget(group.Targets, BuiltinRenderTextureType.None);
+                    cmd.SetViewport(new Rect(0f, 0f, width, height));
+                    properties.SetVector(AmbientClear, (Vector4)ambient);
+                    cmd.DrawProcedural(Matrix4x4.identity, writer, clearPass, MeshTopology.Triangles, 3, 1, properties);
+                }
+                bool enabled = groupFlag != SideViewAceLightGroups.Character || comparison?.IsOSLightCandidate != true ||
+                    comparison.HybridLighting?.Diagnostics?.roleLights != false;
+                int draws = enabled ? DrawLights(cmd, groupFlag, projection, writerPass) : 0;
+                var exposure = groupFlag == SideViewAceLightGroups.World ? worldExposure : characterExposure;
+                if (enabled && exposurePass >= 0)
+                    foreach (var light in owner.LightsFor(groupFlag))
+                        if (light && light.LocalExposure && light.isActiveAndEnabled && light.Intensity > 0 && (light.Groups & groupFlag) != 0 && exposure.Prepare(width, height))
+                        {
+                            CoreUtils.SetRenderTarget(cmd, exposure.Maps[0], ClearFlag.Color, Color.clear);
+                            draws += DrawLights(cmd, groupFlag, projection, exposurePass);
+                            exposure.Publish(cmd);
+                            return draws;
+                        }
+                exposure.Unpublish(cmd);
+                exposure.Dispose();
+                return draws;
             }
 
             private int DrawEdges(CommandBuffer cmd, Matrix4x4 projection, int cameraWidth, int cameraHeight, float clipToCameraY)
@@ -207,7 +281,8 @@ namespace Ossastra.WorldRendering.SideView
                 cmd.SetRenderTarget(edges.Targets, BuiltinRenderTextureType.None);
                 cmd.SetViewport(new Rect(0f, 0f, width, height));
                 properties.SetVector(EdgeTarget, new Vector4(cameraWidth, cameraHeight, clipToCameraY, 0));
-                int draws = DrawLights(cmd, SideViewAceLightGroups.Character, projection, edgePass);
+                bool enabled = comparison?.IsOSLightCandidate != true || comparison.HybridLighting?.Diagnostics?.roleEdges != false;
+                int draws = enabled ? DrawLights(cmd, SideViewAceLightGroups.Character, projection, edgePass) : 0;
                 edges.Publish(cmd);
                 return draws;
             }
@@ -215,13 +290,14 @@ namespace Ossastra.WorldRendering.SideView
             private int DrawLights(CommandBuffer cmd, SideViewAceLightGroups groupFlag, Matrix4x4 projection, int pass)
             {
                 int draws = 0;
-                foreach (var light in owner.Lights)
+                foreach (var light in owner.LightsFor(groupFlag))
                 {
                     if (light == null || !light.isActiveAndEnabled || light.Intensity <= 0f || !light.HasValidSettings ||
-                        (light.Groups & groupFlag) == 0) continue;
+                        (light.Groups & groupFlag) == 0 || light.LocalExposure != (pass == exposurePass)) continue;
                     properties.SetMatrix(ViewProjection, projection);
                     properties.SetVector(Shape, light.Shape);
                     properties.SetFloat(LightIntensity, light.Intensity);
+                    if (pass == exposurePass) properties.SetFloat("_AceExposureGain", light.ExposureGain);
                     properties.SetTexture(Mask, light.Mask);
                     properties.SetVector(Ambient, (Vector4)light.Ambient);
                     properties.SetVector(Bright, (Vector4)light.Bright);
@@ -236,6 +312,9 @@ namespace Ossastra.WorldRendering.SideView
             {
                 cmd.SetGlobalFloat(Ready, 0f);
                 cmd.SetGlobalFloat(EdgeReady, 0f);
+                cmd.SetGlobalInt("_AceRegionCount", 0);
+                worldExposure.Unpublish(cmd);
+                characterExposure.Unpublish(cmd);
                 world.Unpublish(cmd);
                 character.Unpublish(cmd);
                 edges.Unpublish(cmd);
@@ -246,6 +325,9 @@ namespace Ossastra.WorldRendering.SideView
                 world.Dispose();
                 character.Dispose();
                 edges.Dispose();
+                worldExposure.Dispose();
+                characterExposure.Dispose();
+                CoreUtils.Destroy(regionTable);
                 CoreUtils.Destroy(writer);
                 if (owner != null) owner.ClearFrame();
             }

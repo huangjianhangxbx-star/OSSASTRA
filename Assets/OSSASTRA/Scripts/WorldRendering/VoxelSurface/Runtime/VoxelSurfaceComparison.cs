@@ -260,22 +260,25 @@ namespace Ossastra.WorldRendering.VoxelSurface
         {
             var next = new List<BindingState>();
             var unique = new HashSet<Renderer>();
+            var prior = new Dictionary<Binding, BindingState>(states.Count);
+            foreach (var state in states) prior[state.Binding] = state;
             if (bindings != null) foreach (var binding in bindings)
             {
                 if (binding == null || binding.renderer == null || binding.original == null || binding.original.Length == 0 || !unique.Add(binding.renderer)) continue;
                 observedRenderers.Add(binding.renderer);
-                BindingState found = null;
-                foreach (var state in states)
-                    if (ReferenceEquals(state.Binding, binding) && state.Renderer == binding.renderer && Same(state.Original, binding.original)) { found = state; break; }
-                if (found == null) found = new BindingState { Binding = binding, Renderer = binding.renderer, Original = (Material[])binding.original.Clone() };
+                bool unchanged = prior.TryGetValue(binding, out var found) && found.Renderer == binding.renderer &&
+                    Same(found.Original, binding.original);
+                if (unchanged) prior.Remove(binding);
+                else found = new BindingState { Binding = binding, Renderer = binding.renderer, Original = (Material[])binding.original.Clone() };
                 next.Add(found);
             }
-            foreach (var state in states)
+            foreach (var state in prior.Values)
             {
-                if (next.Contains(state) || state.Renderer == null || state.Assigned == null || state.Pinned) continue;
+                if (state.Renderer == null || state.Assigned == null || state.Pinned) continue;
                 if (Same(state.Renderer.sharedMaterials, state.Assigned)) state.Renderer.sharedMaterials = state.Original;
             }
             states.Clear(); states.AddRange(next);
+            observedRenderers.RemoveWhere(renderer => renderer == null);
         }
 
         Material GetMaterial(Material source, VoxelSurfaceProfileSO profile, VoxelSurfaceSettings settings, bool lightingOnly, HashSet<Material> refreshed)
@@ -323,19 +326,21 @@ namespace Ossastra.WorldRendering.VoxelSurface
 
         int HandOffExternalClones()
         {
-            var remove = new List<(Material Source, VoxelSurfaceProfileSO Profile, bool LightingOnly)>();
-            foreach (var item in cache)
-                foreach (var renderer in observedRenderers)
-                {
-                    if (renderer == null) continue;
-                    var current = renderer.sharedMaterials;
-                    if (!Contains(current, item.Value)) continue;
-                    bool stillOwned = false;
-                    foreach (var state in states)
-                        if (state.Renderer == renderer && !state.Pinned && state.Assigned != null && Same(current, state.Assigned))
-                        { stillOwned = true; break; }
-                    if (!stillOwned) { remove.Add(item.Key); break; }
-                }
+            if (cache.Count == 0) return 0;
+            var remove = new HashSet<(Material Source, VoxelSurfaceProfileSO Profile, bool LightingOnly)>();
+            var materialKeys = new Dictionary<Material, (Material Source, VoxelSurfaceProfileSO Profile, bool LightingOnly)>();
+            foreach (var item in cache) if (item.Value != null) materialKeys[item.Value] = item.Key;
+            var owned = new Dictionary<Renderer, Material[]>();
+            foreach (var state in states)
+                if (!state.Pinned && state.Assigned != null && state.Renderer != null) owned[state.Renderer] = state.Assigned;
+            foreach (var renderer in observedRenderers)
+            {
+                if (renderer == null) continue;
+                var current = renderer.sharedMaterials;
+                if (owned.TryGetValue(renderer, out var assigned) && Same(current, assigned)) continue;
+                foreach (var material in current)
+                    if (material != null && materialKeys.TryGetValue(material, out var key)) remove.Add(key);
+            }
             // 外部仍使用的私有材质移交后不再刷新；其他正常binding按作者源重建自己的副本。
             foreach (var key in remove) cache.Remove(key);
             return remove.Count;
