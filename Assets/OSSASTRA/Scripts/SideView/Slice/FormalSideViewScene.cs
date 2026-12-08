@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using Ossastra.Audio;
 using Ossastra.Characters;
+using Ossastra.Interaction;
 using Ossastra.Combat;
 using Ossastra.Commerce.Presentation;
 using Ossastra.Commerce.Runtime;
@@ -45,6 +46,7 @@ namespace Ossastra.SideView.Slice
 
         private void Start()
         {
+            if (input != null && Local(input.interaction)) input.interaction.EnsureRoot();
             var config = Resources.Load<SideViewPartnerInteractionConfig>("Commerce/FreyciaPartnerInteraction");
             if (config == null || input == null) return;
 
@@ -141,6 +143,10 @@ namespace Ossastra.SideView.Slice
                 return "正式七页菜单或输入布局未就绪";
             if (!Local(input.inventory) || !Local(hud) || !Local(input.interaction) || !Local(prompt) || !prompt.IsConfigured)
                 return "HUD、背包或交互提示未就绪";
+            var interaction = input.interaction.Root;
+            if (!Local(interaction) || InteractionRoot.ForScene(scene) != interaction || prompt.Root != interaction ||
+                interaction.Coordinator != party)
+                return "当前地图需要唯一的场景交互根，绑定同一主控与提示";
 
             if (!Local(cameraFollow) || !Local(feedback) || !feedback.IsSideViewReady ||
                 ActiveItems<CombatFeedbackView>(scene).Length != 1)

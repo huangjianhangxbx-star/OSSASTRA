@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Ossastra.Characters;
 using Ossastra.Commerce.Runtime;
-using Ossastra.Inventory;
 using Ossastra.SideViewWorld;
 using Ossastra.WorldProps;
 using Ossastra.WorldRendering.SideView;
@@ -142,7 +141,6 @@ namespace Ossastra.SideView.Slice
             var lowerCall = NewChild(context.Root, "下层升降机呼叫", new Vector3(3.45f, lowerY + .2f, 0f)).gameObject.AddComponent<SVSliceElevatorCall>();
             lowerCall.elevator = elevator;
             lowerCall.lowerLanding = true;
-            SetTargets(context, elevator, upperCall, lowerCall);
             var entry = Anchor(context, "upper-safe", -14.7f, -13.15f, 0, 1);
             DefaultParty(context, entry);
             ConfigureProgress(context, entry);
@@ -281,17 +279,6 @@ namespace Ossastra.SideView.Slice
             context.Party.Characters[1].transform.position = anchor.secondActorPosition;
         }
 
-        private static void SetTargets(RoomContext context, params SVSliceWorldInteractable[] targets)
-        {
-            var interaction = MustFind<InventoryInteraction>(context.Scene);
-            var serialized = new SerializedObject(interaction);
-            var list = serialized.FindProperty("sliceTargets");
-            if (list == null) throw new InvalidOperationException("缺少 InventoryInteraction.sliceTargets 接线。");
-            list.arraySize = targets.Length;
-            for (var i = 0; i < targets.Length; i++) list.GetArrayElementAtIndex(i).objectReferenceValue = targets[i];
-            serialized.ApplyModifiedPropertiesWithoutUndo();
-        }
-
         private static void AddRestPoint(RoomContext context, RoomDeck deck, SideViewSliceProgress progress)
         {
             deck.Bench();
@@ -302,7 +289,6 @@ namespace Ossastra.SideView.Slice
             point.anchorId = RestAnchor;
             point.seat = NewChild(context.Root, "入座脚点", GroundedAt(-.25f, 0));
             BuildRestMenu(point);
-            SetTargets(context, point);
         }
 
         private static void SetCameraProfile(RoomContext context, SideViewCameraProfile profile)

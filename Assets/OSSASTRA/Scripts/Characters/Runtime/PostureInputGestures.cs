@@ -56,7 +56,8 @@ namespace Ossastra.Characters
                     ownership[index] = PostureInputCommand.None;
         }
 
-        public void Resolve(IReadOnlyList<PosturePadButtons> updates, bool accept, List<PosturePadEdge> edges)
+        public void Resolve(IReadOnlyList<PosturePadButtons> updates, bool accept, List<PosturePadEdge> edges,
+            bool captureInteractionDirection = false)
         {
             for (int update = 0; update < updates.Count; update++)
             {
@@ -87,7 +88,8 @@ namespace Ossastra.Characters
                     if ((changed & button) == 0) continue;
                     bool pressed = (state & button) != 0;
                     if (pressed)
-                        ownership[index] = accept
+                        // 保留界面确认所需的向上边沿。世界输入与窗口导航在唯一交互入口各自判权。
+                        ownership[index] = accept || captureInteractionDirection && button == PosturePadButtons.Up
                             ? SelectCommand(button, updates, update, shoulderLocked, triggerLocked)
                             : PostureInputCommand.None;
                     var command = ownership[index];

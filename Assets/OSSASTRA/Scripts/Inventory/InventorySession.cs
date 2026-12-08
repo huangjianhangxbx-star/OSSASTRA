@@ -160,6 +160,7 @@ namespace Ossastra.Inventory
             if(id=="reserve")return coordinator.Characters.ElementAtOrDefault(1)?.IsAlive==true;
             if(id!=null&&id.StartsWith("hand:",StringComparison.Ordinal))
             {var owner=coordinator.Characters.FirstOrDefault(r=>id==HandId(r.ActorId,InventoryHand.Left)||id==HandId(r.ActorId,InventoryHand.Right));return owner!=null&&owner.IsAlive;}
+            if(id!=null && worldContainers.TryGetValue(id,out var source) && source.kind==InventoryWorldContainerKind.FixedPickup)return false;
             var position=ContainerPosition(id);
             return position.HasValue&&InReach(actor,position.Value);
         }

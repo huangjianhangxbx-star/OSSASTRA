@@ -22,6 +22,12 @@ namespace Ossastra.Inventory
         public long AccessGeneration {get;private set;}
         public event Action Changed;
         public InventoryItem[] Items=>items.Values.Select(i=>i.Copy()).ToArray();
+        public bool HasItemsIn(string containerId)
+        {
+            foreach (var item in items.Values)
+                if (item.Location.ContainerId == containerId) return true;
+            return false;
+        }
         public InventoryContainer[] Containers=>containers.Values.ToArray();
         public InventoryDefinition Definition(string id)=>id!=null&&definitions.TryGetValue(id,out var d)?d:null;
         public InventoryItem Find(string id)=>id!=null&&items.TryGetValue(id,out var i)?i.Copy():null;

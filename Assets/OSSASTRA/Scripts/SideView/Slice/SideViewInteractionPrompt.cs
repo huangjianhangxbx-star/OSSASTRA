@@ -2,6 +2,7 @@
  * 显示交互仲裁选定的目标、伙伴提示和实际按键，不读取或消费玩法输入。
  */
 using Ossastra.Inventory;
+using Ossastra.Interaction;
 using Ossastra.UI.GameMenu;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -20,6 +21,8 @@ namespace Ossastra.SideView.Slice
         [SerializeField, Min(0)] private float worldHeight = .85f;
         private RectTransform canvas;
         private PromptRow worldPrompt, partnerPrompt;
+        private Text resultText;
+        public InteractionRoot Root => source != null ? source.Root : null;
 
         private sealed class PromptRow
         {
@@ -46,6 +49,11 @@ namespace Ossastra.SideView.Slice
             canvas = Canvas(transform, "场景交互提示 Canvas", 120, false);
             worldPrompt = CreateRow("当前目标提示", font);
             partnerPrompt = CreateRow("伙伴交互提示", font);
+            resultText = Label(canvas, "交互结果", new Rect(0, 0, 1000, 70), "", 30, font, TextColor);
+            var resultRect = resultText.rectTransform;
+            resultRect.anchorMin = resultRect.anchorMax = resultRect.pivot = new Vector2(.5f, .5f);
+            resultRect.anchoredPosition = new Vector2(0, -202);
+            Shadow(resultText);
         }
 
         private PromptRow CreateRow(string name, Font font)
@@ -73,10 +81,12 @@ namespace Ossastra.SideView.Slice
         private void LateUpdate()
         {
             if (worldPrompt == null) return;
-            bool hasWorld = IsConfigured && source.TryGetFocus(out var primary) &&
-                Show(worldPrompt, primary, source.PromptAction, source.PromptDirectionalAction, false);
-            bool hasPartner = IsConfigured && source.TryGetPartnerFocus(out var partner) &&
-                Show(partnerPrompt, partner, source.PartnerPromptAction, null, true);
+            var root = Root;
+            resultText.text = root != null ? root.FeedbackMessage ?? "" : "";
+            bool hasWorld = IsConfigured && root != null && root.TryGetFocus(out var primary) &&
+                Show(worldPrompt, primary, root.PromptAction, root.PromptDirectionalAction, false);
+            bool hasPartner = IsConfigured && root != null && root.TryGetPartnerFocus(out var partner) &&
+                Show(partnerPrompt, partner, root.PartnerPromptAction, null, true);
             if (!hasWorld) Hide(worldPrompt);
             if (!hasPartner) Hide(partnerPrompt);
             if (!hasWorld || !hasPartner) return;
@@ -86,14 +96,15 @@ namespace Ossastra.SideView.Slice
                 partnerPrompt.Rect.anchoredPosition += Vector2.up * (56f - separation.y);
         }
 
-        private bool Show(PromptRow row, InventoryInteraction.Focus focus, InputAction action, InputAction direction, bool useKeyboardFallback)
+        private bool Show(PromptRow row, InteractionCandidate focus, InputAction action, InputAction direction, bool useKeyboardFallback)
         {
-            var point = worldCamera.WorldToScreenPoint(focus.WorldAnchor + Vector3.up * worldHeight);
+            var anchor = focus.UseLegacyPromptHeight ? focus.WorldAnchor + Vector3.up * worldHeight : focus.WorldAnchor;
+            var point = worldCamera.WorldToScreenPoint(anchor);
             if (point.z <= 0 || !worldCamera.pixelRect.Contains(new Vector2(point.x, point.y)) ||
                 !RectTransformUtility.ScreenPointToLocalPointInRectangle(canvas, point, null, out var local))
                 return false;
 
-            var device = FindDevice(source);
+            var device = FindDevice(Root);
             string binding = BindingLabel(action, device, out string art);
             bool stickUp = false;
             if (device is Gamepad && direction != null)
@@ -118,6 +129,7 @@ namespace Ossastra.SideView.Slice
         {
             Hide(worldPrompt);
             Hide(partnerPrompt);
+            if (resultText != null) resultText.text = "";
         }
 
         private static void Hide(PromptRow row)
@@ -127,7 +139,7 @@ namespace Ossastra.SideView.Slice
             row.Rect.gameObject.SetActive(false);
         }
 
-        private static InputDevice FindDevice(InventoryInteraction interaction)
+        private static InputDevice FindDevice(InteractionRoot interaction)
         {
             var inputs = interaction.Coordinator.InputSources;
             var device = InputSystem.GetDeviceById(inputs.MoveDeviceId) ?? InputSystem.GetDeviceById(inputs.AimDeviceId);

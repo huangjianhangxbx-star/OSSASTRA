@@ -14,6 +14,8 @@ namespace Ossastra.Inventory
     public sealed class InventoryWorldContainerState
     {
         public string id, mapId, displayName, surfaceId;
+        public string rewardDefinitionId;
+        public int rewardQuantity;
         public InventoryWorldContainerKind kind;
         public float x, y, z;
         public int width, height;
@@ -64,7 +66,7 @@ namespace Ossastra.Inventory
         public event Action RuntimeChanged;
         public string CurrentMapId => activeMapId ?? (string.IsNullOrWhiteSpace(gameObject.scene.path) ? gameObject.scene.name : gameObject.scene.path);
         public string ActiveExternalId => activeExternalId;
-        public IEnumerable<string> WorldContainerIds => worldContainers.Values.Where(r => r.mapId == CurrentMapId)
+        public IEnumerable<string> WorldContainerIds => worldContainers.Values.Where(r => r.mapId == CurrentMapId && r.kind != InventoryWorldContainerKind.FixedPickup)
             .OrderBy(r => r.id, StringComparer.Ordinal).Select(r => r.id).ToArray();
         public bool CanEditInventory => Ready && (editGate == null || editGate());
         public InventoryDefinition[] InventoryDefinitions => definitions.Values.Select(d => d.FreezeInventory()).ToArray();
@@ -119,7 +121,7 @@ namespace Ossastra.Inventory
                 return InventoryResult.Reject("世界箱身份、地图、格位或位置无效");
             if (worldContainers.TryGetValue(id, out var existing))
             {
-                if (existing.mapId != mapId || existing.width != width || existing.height != height || existing.isGround ||
+                if (KindOf(existing) != InventoryWorldContainerKind.Container || existing.mapId != mapId || existing.width != width || existing.height != height || existing.isGround ||
                     existing.x != position.x || existing.y != position.y || existing.z != position.z)
                     return InventoryResult.Reject("世界容器稳定ID与已有记录冲突，未重新授予");
                 return InventoryResult.Success(id);
@@ -166,11 +168,11 @@ namespace Ossastra.Inventory
             {
                 currentMapId = CurrentMapId, activeExternalId = activeExternalId, priorityDefinitionId = PriorityDefinitionId,
                 selectedHotbar = SelectedHotbar ?? -1, hotbar = (string[])hotbar.Clone(),
-                worldContainers = worldContainers.Values.OrderBy(r => r.id, StringComparer.Ordinal).Select(r => new InventoryWorldContainerState
+                worldContainers = worldContainers.Values.OrderBy(r => r.id, StringComparer.Ordinal).Select(r =>
                 {
-                    id = r.id, mapId = r.mapId, x = r.x, y = r.y, z = r.z, width = r.width, height = r.height,
-                    displayName = r.displayName, isGround = r.isGround, kind = KindOf(r), surfaceId = r.surfaceId,
-                    isEmpty = !Ledger.Items.Any(i => i.Location.ContainerId == r.id)
+                    var copy = CopyWorldRecord(r);
+                    copy.isEmpty = !Ledger.HasItemsIn(r.id);
+                    return copy;
                 }).ToArray()
             };
         }
@@ -210,6 +212,9 @@ namespace Ossastra.Inventory
                     !containers.TryGetValue(row.id, out var container) || container.columns != row.width || container.rows != row.height || container.slots ||
                     row.isGround != row.id.StartsWith("drop:", StringComparison.Ordinal) || !ValidKind(row) ||
                     row.isEmpty != !inventorySnapshot.items.Any(i => i != null && i.containerId == row.id)) return "世界箱/掉落快照身份、布局或搜空状态无效";
+                if (row.kind == InventoryWorldContainerKind.FixedPickup &&
+                    (!ValidFixedPickupSnapshot(row, inventorySnapshot) || value.activeExternalId == row.id))
+                    return "固定拾取来源、物品或外箱引用不一致：" + row.id;
             }
             if (containers.Keys.Any(id => !IsPlayerContainer(id) && !seen.Contains(id)) || !seen.Contains("external")) return "库存容器缺少完整世界记录";
             if (!string.IsNullOrEmpty(value.activeExternalId) && !seen.Contains(value.activeExternalId)) return "当前外箱引用已失效";

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <NoWarn>CS0649</NoWarn>
+    <SourceRootPath>../../../Assets/OSSASTRA/Scripts</SourceRootPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../COM01/SessionTests/HostStubs.cs" />
+    <Compile Include="$(SourceRootPath)/Inventory/InventorySession*.cs" />
+    <Compile Include="$(SourceRootPath)/Inventory/InventoryGroundRewards.cs" />
+    <Compile Include="$(SourceRootPath)/Inventory/IInventoryStartupAdapter.cs" />
+    <Compile Include="$(SourceRootPath)/Characters/Core/**/*.cs" />
+    <Compile Include="$(SourceRootPath)/Commerce/Core/*.cs" />
+    <Compile Include="$(SourceRootPath)/Commerce/Persistence/*.cs" />
+    <Compile Include="$(SourceRootPath)/Commerce/Runtime/CommerceRuntimeSnapshot.cs" />
+    <Compile Include="$(SourceRootPath)/Commerce/Runtime/CommerceSnapshot*.cs" />
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>../../../Library/PackageCache/com.unity.nuget.newtonsoft-json@3.2.2/Runtime/Newtonsoft.Json.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

@@ -261,9 +261,13 @@ namespace Ossastra.Commerce.Runtime
         /// <summary>不把坏档当空档。所有配置及身份先校验，恢复成功之前没有初始物品授予。</summary>
         public bool RestoreOrSeed(InventorySession session,out bool seed,out string error)
         {
-            seed=false;error=null;snapshotParticipants.FreezeRegistration();restoring=true;
+            seed=false;error=null;snapshotParticipants.FreezeRegistration();
             try
             {
+#if UNITY_EDITOR
+                ConfigureIsolatedEditorStartup();
+#endif
+                restoring=true;
                 if (requireExplicitStartup && !startupConfigured)
                 {
 #if UNITY_EDITOR
@@ -342,6 +346,25 @@ namespace Ossastra.Commerce.Runtime
             catch(Exception ex){error=Diagnostic=ex.Message;Debug.LogError("[COM-01] "+error,this);return false;}
             finally{restoring=false;}
         }
+#if UNITY_EDITOR
+        // 单次编辑器验证请求必须先于直跑预览判断。启动场已在编辑器中打开时，sceneLoaded 未必发出。
+        public const string EditorTrialKey = "OSSASTRA.Commerce.IsolatedStartup.";
+        private void ConfigureIsolatedEditorStartup()
+        {
+            string scenePath = UnityEditor.SessionState.GetString(EditorTrialKey + "Scene", "");
+            if (string.IsNullOrEmpty(scenePath) || scenePath != gameObject.scene.path) return;
+            var directory = UnityEditor.SessionState.GetString(EditorTrialKey + "Directory", "");
+            var library = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "../Library")) + System.IO.Path.DirectorySeparatorChar;
+            if (!requireExplicitStartup || startupConfigured || inventory == null ||
+                mapId != UnityEditor.SessionState.GetString(EditorTrialKey + "Map", "") || string.IsNullOrWhiteSpace(directory) ||
+                !System.IO.Path.GetFullPath(directory).StartsWith(library, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("编辑器隔离档不在本项目 Library 中，或地图、库存和启动意图冲突。");
+            var intent = UnityEditor.SessionState.GetBool(EditorTrialKey + "New", false) ? CommerceStartupIntent.New : CommerceStartupIntent.Continue;
+            ConfigureStartup(UnityEditor.SessionState.GetString(EditorTrialKey + "Profile", ""), directory, intent);
+            UnityEditor.SessionState.SetBool(EditorTrialKey + "New", false);
+            Debug.Log("[Commerce] 编辑器隔离档 " + intent + " " + new CommerceFileSaveStore(directory).PathForProfile(profileId), this);
+        }
+#endif
         private void RegisterEconomy(InventorySession session)
         {
             Economy=new CommerceEconomy(session.Ledger,this);

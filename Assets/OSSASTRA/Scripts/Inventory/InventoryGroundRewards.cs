@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Ossastra.Inventory
 {
-    public enum InventoryWorldContainerKind { Legacy = 0, Container = 1, ManualDrop = 2, WipeDrop = 3, NaturalDrop = 4 }
+    public enum InventoryWorldContainerKind { Legacy = 0, Container = 1, ManualDrop = 2, WipeDrop = 3, NaturalDrop = 4, FixedPickup = 5 }
 
     public sealed partial class InventorySession
     {
@@ -26,6 +26,8 @@ namespace Ossastra.Inventory
             var kind = KindOf(row);
             if (!Enum.IsDefined(typeof(InventoryWorldContainerKind), kind) || kind == InventoryWorldContainerKind.Legacy) return false;
             if (row.surfaceId != null && row.surfaceId.Length > 256) return false;
+            if (kind == InventoryWorldContainerKind.FixedPickup) return !row.isGround && string.IsNullOrEmpty(row.surfaceId);
+            if (!string.IsNullOrEmpty(row.rewardDefinitionId) || row.rewardQuantity != 0) return false;
             if (kind == InventoryWorldContainerKind.Container) return !row.isGround;
             if (!row.isGround) return false;
             if (kind == InventoryWorldContainerKind.ManualDrop) return row.id.StartsWith("drop:manual:", StringComparison.Ordinal);
@@ -35,7 +37,8 @@ namespace Ossastra.Inventory
         private static InventoryWorldContainerState CopyWorldRecord(InventoryWorldContainerState row)
             => new InventoryWorldContainerState { id = row.id, mapId = row.mapId, displayName = row.displayName,
                 x = row.x, y = row.y, z = row.z, width = row.width, height = row.height,
-                isGround = row.isGround, isEmpty = row.isEmpty, kind = KindOf(row), surfaceId = row.surfaceId };
+                isGround = row.isGround, isEmpty = row.isEmpty, kind = KindOf(row), surfaceId = row.surfaceId,
+                rewardDefinitionId = row.rewardDefinitionId, rewardQuantity = row.rewardQuantity };
 
         /// <summary>直接拾取按明确类型识别；全灭包仍走原容器UI，不加入单条散落拾取分支。</summary>
         public bool IsLoosePickup(string id)

@@ -207,6 +207,9 @@ namespace Ossastra.Characters
         }
 
         public bool TryConsumePostureInput(PostureInputCommand command, bool allowCapturedInteraction = false)
+            => TryConsumePostureInput(command, allowCapturedInteraction, false);
+
+        public bool TryConsumePostureInput(PostureInputCommand command, bool allowCapturedInteraction, bool confirmCapturedDirection)
         {
             if (!UsesPostureInputRouting || sampler == null || !HasPlayerInput || !isActiveAndEnabled) return false;
             var action = inputLayout.ActionForPostureCommand(command);
@@ -219,7 +222,7 @@ namespace Ossastra.Characters
                 {
                     bool requested = device.PosturePad.ConsumePress(command);
                     // Left-stick Up remains available to uGUI navigation while a modal is open.
-                    pressed |= requested && !allowCapturedInteraction;
+                    pressed |= requested && (!allowCapturedInteraction || confirmCapturedDirection && command == PostureInputCommand.Interact);
                 }
                 else if (command != PostureInputCommand.PartnerInteract || !device.ConsumedByComposite(action))
                     pressed |= device.ConsumePress(action, device.Button(action));

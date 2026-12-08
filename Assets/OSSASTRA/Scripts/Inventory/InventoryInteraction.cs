@@ -1,22 +1,19 @@
-/* 脚本：InventoryInteraction
- * 功能：唯一交互输入上下文；明确类型的散落物优先（手动丢弃/自然奖励），其余从商人、合法容器与篝火中选最近项。
- * 边界：一次按键只提交一个命令；专属伙伴输入只开窗，现有举动键负责打开普通目标和确认。
- * 协作：距离/LOS/容量仍由会话服务复验，篝火沿原服务，旧场原输入不变。
- */
-using System.Linq;
+// 历史场景的序列化接线与领域适配器。每个场景的普通输入只由 InteractionRoot 消费。
+using Ossastra.Characters;
+using Ossastra.Commerce.Presentation;
+using Ossastra.Commerce.Runtime;
+using Ossastra.Crafting;
+using Ossastra.Interaction;
+using Ossastra.SideView.Slice;
+using Ossastra.SideViewWorld;
+using Ossastra.UserInterface;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using UnityEngine.EventSystems;
-using UnityEngine.UI;
-using Ossastra.Characters;
-using Ossastra.UserInterface;
-using Ossastra.Commerce.Runtime;
-using Ossastra.Commerce.Presentation;
-using Ossastra.Crafting;
-using Ossastra.SideView.Slice;
+
 namespace Ossastra.Inventory
 {
-    public sealed class InventoryInteraction:MonoBehaviour
+    [DisallowMultipleComponent]
+    public sealed class InventoryInteraction : MonoBehaviour, ISceneInteractionHost
     {
         [SerializeField] private InventorySession session;
         [SerializeField] private InventoryView view;
@@ -24,30 +21,51 @@ namespace Ossastra.Inventory
         [SerializeField] private HealingBottleService healing;
         [SerializeField] private CommerceService commerce;
         [SerializeField] private CommerceUIRoot commerceUi;
-        [Header("可选合成根 / 同一交互Action，不新增F")]
+        [Header("可选合成根 / 同一交互Action")]
         [SerializeField] private CraftingRoot crafting;
+        [Tooltip("旧场景保存椅与升降机的兼容接线。通用交互点自动登记。")]
         [SerializeField] private SVSliceWorldInteractable[] sliceTargets = System.Array.Empty<SVSliceWorldInteractable>();
-        public InputAction interactAction=new InputAction("InventoryInteract",InputActionType.Button,"<Keyboard>/f");
-        private bool focused=true;
-        private readonly DeviceActionSampler sampler=new DeviceActionSampler();
+        public InputAction interactAction = new InputAction("InventoryInteract", InputActionType.Button, "<Keyboard>/f");
+
+        public InteractionRoot Root { get; private set; }
+        internal InventorySession SceneInventory => session;
+        internal InventoryView SceneView => view;
+        public CharacterControlCoordinator Coordinator => session != null ? session.Coordinator : null;
+        public string Prompt => Root != null && Root.TryGetFocus(out var focus) ? focus.Text : string.Empty;
+        public InputAction PromptAction => Root != null ? Root.PromptAction : interactAction;
+        public InputAction PartnerPromptAction => Root != null ? Root.PartnerPromptAction : null;
+        public InputAction PromptDirectionalAction => Root != null ? Root.PromptDirectionalAction : null;
+
+        // 兼容既有诊断与只读显示端；焦点与键位全部来自唯一的根。
         public readonly struct Focus
         {
             public readonly object Target;
             public readonly Vector3 WorldAnchor;
             public readonly string Text;
-
-            internal Focus(object target, Vector3 worldAnchor, string text)
-            {
-                Target = target;
-                WorldAnchor = worldAnchor;
-                Text = text;
-            }
+            internal Focus(InteractionCandidate focus) { Target = focus.Target; WorldAnchor = focus.WorldAnchor; Text = focus.Text; }
+        }
+        public bool TryGetFocus(out Focus value)
+        {
+            value = default;
+            if (Root == null || !Root.TryGetFocus(out var selected)) return false;
+            value = new Focus(selected);
+            return true;
+        }
+        public bool TryGetPartnerFocus(out Focus value)
+        {
+            value = default;
+            if (Root == null || !Root.TryGetPartnerFocus(out var selected)) return false;
+            value = new Focus(selected);
+            return true;
         }
 
-        private Focus currentFocus, partnerFocus;
-        private CharacterInputHandler focusInput;
-        public string Prompt => currentFocus.Text ?? string.Empty;
-        public CharacterControlCoordinator Coordinator => session != null ? session.Coordinator : null;
+        InputAction ISceneInteractionHost.LegacyAction => interactAction;
+        bool ISceneInteractionHost.Ready => isActiveAndEnabled && session != null && session.Ready && view != null &&
+            session.gameObject.scene == gameObject.scene && view.gameObject.scene == gameObject.scene;
+        bool ISceneInteractionHost.Transitioning => SideViewTransitionRuntime.Instance != null && SideViewTransitionRuntime.Instance.Busy;
+        bool ISceneInteractionHost.WindowOpen => commerceUi != null && commerceUi.IsOpen ||
+            crafting != null && crafting.userInterface != null && crafting.userInterface.IsOpen;
+        bool ISceneInteractionHost.BlocksWorld => view.IsOpen || view.HasCommerceCapture;
 
         public void BindCommerce(CommerceService service, CommerceUIRoot window)
         {
@@ -55,118 +73,62 @@ namespace Ossastra.Inventory
             commerceUi = window;
         }
 
-        private bool HasFocusContext => isActiveAndEnabled && focused && session != null && session.Ready &&
-            focusInput != null && focusInput.HasPlayerInput && !focusInput.InventoryCaptured && Coordinator != null &&
-            Coordinator.Current != null && Coordinator.Current.gameObject == focusInput.gameObject;
-
-        public bool TryGetFocus(out Focus value)
+        public InteractionRoot EnsureRoot()
         {
-            value = currentFocus;
-            if (!HasFocusContext) return false;
-            if (value.Target is SVSliceWorldInteractable target && (target == null || !target.isActiveAndEnabled))
+            if (Root == null) Root = GetComponent<InteractionRoot>();
+            if (Root == null) Root = gameObject.AddComponent<InteractionRoot>();
+            Root.Bind(this);
+            return Root;
+        }
+
+        private void OnEnable()
+        {
+            interactAction.Enable();
+            EnsureRoot().enabled = true;
+            if (campfire != null) campfire.SetContextOwner(this);
+            if (sliceTargets == null) return;
+            for (int i = 0; i < sliceTargets.Length; i++)
+                if (sliceTargets[i] != null && sliceTargets[i].gameObject.scene == gameObject.scene)
+                    sliceTargets[i].SetLegacyOrder(this, i);
+        }
+
+        void ISceneInteractionHost.SetWindowBinding(InputAction action)
+        {
+            if (commerceUi != null) commerceUi.SetInteractionBinding(action);
+        }
+        void ISceneInteractionHost.ConfirmWindow()
+        {
+            if (commerceUi != null && commerceUi.IsOpen) commerceUi.TryConfirmInteraction();
+            else if (crafting != null && crafting.userInterface != null && crafting.userInterface.IsOpen)
+                crafting.userInterface.TryConfirmInteraction();
+        }
+        bool ISceneInteractionHost.TryGetPartner(out InteractionCandidate candidate)
+        {
+            candidate = default;
+            if (commerce == null || !commerce.TryGetPartnerInteraction(out var other) || other.gameObject.scene != gameObject.scene)
                 return false;
-            return value.Target != null && !string.IsNullOrEmpty(value.Text);
+            var at = other.transform.position;
+            candidate = new InteractionCandidate(other, other.ActorId, "partner", "伙伴交互", at, at, InteractionPriority.Merchant,
+                context => commerce.TryGetPartnerInteraction(out var target) && target == other && commerce.TryOpenPartnerRole()
+                    ? InteractionResult.Success() : InteractionResult.Reject("伙伴当前不可交互"), true);
+            return true;
         }
-
-        public bool TryGetPartnerFocus(out Focus value)
+        public void Collect(InteractionContext context, InteractionCandidates candidates)
         {
-            value = partnerFocus;
-            return HasFocusContext && value.Target is CharacterRoot other && other != null && other.isActiveAndEnabled;
+            LegacySceneActions.OfferInventory(session, view, context, candidates);
+            LegacySceneActions.OfferCrafting(crafting, context, candidates);
+            LegacySceneActions.OfferCommerce(commerce, context, candidates);
+            LegacySceneActions.OfferCampfire(campfire, healing, context, candidates);
         }
-
-        public InputAction PartnerPromptAction => focusInput != null ? focusInput.inputLayout?.partnerInteract : null;
-
-        public InputAction PromptAction => focusInput != null && focusInput.UsesPostureInputRouting
-            ? focusInput.inputLayout.interact : interactAction;
-
-        public InputAction PromptDirectionalAction => focusInput != null && focusInput.UsesPostureInputRouting
-            ? focusInput.movementAction : null;
-
-        private void OnEnable(){interactAction.Enable();sampler.Suppress();}
-        private void Start(){if(campfire!=null)campfire.SetContextOwner(this);}
-        private void Update()
+        void ISceneInteractionHost.Feedback(string message) => view.Feedback(message);
+        private void OnDisable()
         {
-            currentFocus = partnerFocus = default;
-            focusInput = null;
-            if(session==null||!session.Ready||view==null)return;
-            var actor=session.Coordinator.Current;
-            if(actor==null||!focused){sampler.Suppress();return;}
-            var input = actor.GetComponent<CharacterInputHandler>();
-            if (input == null) { sampler.Suppress(); return; }
-            var layout = input.inputLayout;
-            if (commerceUi != null) commerceUi.SetInteractionBinding(input.UsesPostureInputRouting ? layout.interact : interactAction);
-            bool commerceOpen = commerceUi != null && commerceUi.IsOpen;
-            bool craftingOpen = crafting != null && crafting.userInterface != null && crafting.userInterface.IsOpen;
-            bool windowOwnsInteraction = commerceOpen || craftingOpen;
-            bool pressed;
-            bool partnerPressed = false;
-            if (input.UsesPostureInputRouting)
-            {
-                partnerPressed = input.TryConsumePostureInput(PostureInputCommand.PartnerInteract);
-                pressed = input.TryConsumePostureInput(PostureInputCommand.Interact, windowOwnsInteraction) &&
-                    (windowOwnsInteraction || !actor.StateArbitrator.Movement.TraversalBlocksAttack);
-            }
-            else
-            {
-                sampler.Synchronize(layout==null?new[]{interactAction}:new[]{interactAction}.Concat(layout.ConfiguredActions()),null,null);
-                pressed=sampler.Devices.Any(d=>d.Pressed(interactAction)&&!d.ConsumedByComposite(interactAction));
-            }
-            // 商店捕获会关闭角色玩家源，但不应同时切断这个已打开窗口自己的确认入口。
-            if(commerceOpen){if(pressed)commerceUi.TryConfirmInteraction();return;}
-            if(craftingOpen){if(pressed)crafting.userInterface.TryConfirmInteraction();return;}
-            if(!input.HasPlayerInput||!actor.CanSimulateIntent||EventSystem.current?.currentSelectedGameObject?.GetComponent<InputField>()?.isFocused==true){sampler.Suppress();return;}
-            if (input.UsesPostureInputRouting && actor.StateArbitrator.Movement.TraversalBlocksAttack) return;
-            focusInput = input;
-            if (input.UsesPostureInputRouting && !input.InventoryCaptured && layout.partnerInteract?.bindings.Count > 0 &&
-                commerce != null && commerce.TryGetPartnerInteraction(out var other))
-            {
-                if (partnerPressed && commerce.TryOpenPartnerRole()) return;
-                partnerFocus = new Focus(other, other.transform.position, "伙伴交互");
-            }
-            var nearest=session.AccessibleExternal.OrderBy(id=>Vector3.SqrMagnitude((session.ContainerPosition(id)??actor.transform.position)-actor.transform.position)).ToArray();
-            var manual=nearest.FirstOrDefault(id=>session.IsLoosePickup(id));
-            var merchant=commerce==null?null:commerce.NearestTarget();
-            var merchantDistance=merchant==null?float.PositiveInfinity:(merchant.transform.position-actor.transform.position).sqrMagnitude;
-            var containerDistance=nearest.Length==0?float.PositiveInfinity:(session.ContainerPosition(nearest[0]).Value-actor.transform.position).sqrMagnitude;
-            var fireAvailable=campfire!=null&&campfire.CanRefill(healing);
-            var fireDistance=fireAvailable?(campfire.transform.position-actor.transform.position).sqrMagnitude:float.PositiveInfinity;
-            var station=crafting==null?null:crafting.NearestTarget();
-            var stationDistance=station==null?float.PositiveInfinity:(station.Anchor-actor.transform.position).sqrMagnitude;
-            // 平距时按工位→商人→容器→篝火固定优先；各类内部均按稳定身份排序。
-            var useStation=station!=null&&stationDistance<=containerDistance&&stationDistance<=merchantDistance&&stationDistance<=fireDistance;
-            var useFire=fireAvailable&&fireDistance<containerDistance&&fireDistance<merchantDistance&&fireDistance<stationDistance;
-            var useMerchant=merchant!=null&&merchantDistance<=containerDistance&&merchantDistance<=fireDistance&&merchantDistance<stationDistance;
-            var sliceTarget=sliceTargets.Where(target=>target!=null&&target.IsAccessible(actor))
-                .OrderBy(target=>(target.transform.position-actor.transform.position).sqrMagnitude).FirstOrDefault();
-            var sliceDistance=sliceTarget==null?float.PositiveInfinity:(sliceTarget.transform.position-actor.transform.position).sqrMagnitude;
-            var useSlice=sliceTarget!=null&&sliceDistance<stationDistance&&sliceDistance<merchantDistance&&sliceDistance<containerDistance&&sliceDistance<fireDistance;
-            if (manual != null)
-                currentFocus = new Focus(manual, session.ContainerPosition(manual) ?? actor.transform.position, "拾取");
-            else if (useSlice)
-                currentFocus = new Focus(sliceTarget, sliceTarget.transform.position, sliceTarget.Prompt);
-            else if (useStation)
-                currentFocus = new Focus(station, station.Anchor, station.definition.displayName);
-            else if (useFire)
-                currentFocus = new Focus(campfire, campfire.transform.position, "篝火补给");
-            else if (useMerchant)
-                currentFocus = new Focus(merchant, merchant.transform.position, merchant.displayName);
-            else if (nearest.Length > 0)
-                currentFocus = new Focus(nearest[0], session.ContainerPosition(nearest[0]) ?? actor.transform.position, "打开容器");
-            if(!pressed)return;
-            // 优先散落条目；容器与篝火分支互斥。
-            if(manual!=null)
-            {
-                var item=session.Ledger.Items.FirstOrDefault(i=>i.Location.ContainerId==manual);if(item==null)return;
-                var result=session.Move(session.Ledger.Plan(item.Id,"team"));view.Feedback(result.Ok?"已拾取 "+session.Definition(item.DefinitionId).displayName:result.Reason);session.ReclaimEmptyGround();return;
-            }
-            if(useSlice){sliceTarget.Use(actor);return;}
-            if(useStation){crafting.Open(station);return;}
-            if(useFire){healing.TryRefill(campfire);view.Feedback(healing.LastResult);return;}
-            if(useMerchant){commerce.OpenRole(merchant);return;}
-            if(nearest.Length>0){view.OpenExternal(nearest[0]);return;}
+            if (Root != null) Root.enabled = false;
+            if (campfire != null) campfire.SetContextOwner(null);
+            if (sliceTargets != null)
+                foreach (var target in sliceTargets) if (target != null) target.ReleaseLegacyOrder(this);
+            interactAction.Disable();
         }
-        private void OnApplicationFocus(bool value){focused=value;sampler.Suppress();}
-        private void OnDisable(){interactAction.Disable();sampler.Dispose();}
-        private void OnDestroy(){if(campfire!=null)campfire.SetContextOwner(null);sampler.Dispose();interactAction.Dispose();}
+        private void OnDestroy() => interactAction.Dispose();
     }
 }

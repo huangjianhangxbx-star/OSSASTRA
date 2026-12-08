@@ -1199,3 +1199,6 @@ ToonSurface01 Root共享精确租约细化：LookDevFiniteToon.cs、SurfaceLight
 2026-11-20 SV-COMBAT-LAB-01 complete / ownership released，独立横版攻击调试台、动作候选适配与真实判定观察。[任务记录](tasks/2026-11-20-sv-combat-lab-01.md)
 
 SV-COMBAT-LAB-02 completed。逐动画校准、正式事件消费、脚步、音画挂点及局部命中停顿已验证。
+
+2026-12-08 INTERACT-01 active / unity-writer。交互模块、对应库存/Commerce/正式场景输入和提示适配、教堂交互代理及本任务验证资料。详 tasks/2026-12-08-interact-01.md。
+2026-12-09 INTERACT-01 complete / released。交互根、调查和固定拾取、原教堂接入、隔离存档实测及作者教程已交接。详 tasks/2026-12-08-interact-01.md。

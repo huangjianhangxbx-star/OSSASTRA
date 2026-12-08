@@ -112,8 +112,9 @@ namespace Ossastra.SideView.Slice
                 trigger.enabled = visitedLower;
         }
 
-        private void OnDisable()
+        protected override void OnDisable()
         {
+            base.OnDisable();
             StopAllCoroutines();
             moving = false;
             if (car != null && upperStop != null && lowerStop != null) SetStation(atLower);

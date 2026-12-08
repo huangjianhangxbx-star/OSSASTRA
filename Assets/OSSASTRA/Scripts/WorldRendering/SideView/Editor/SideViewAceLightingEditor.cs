@@ -4,7 +4,7 @@ using UnityEngine;
 namespace Ossastra.WorldRendering.SideView
 {
     [CustomEditor(typeof(SideViewAceLighting)), CanEditMultipleObjects]
-    internal sealed class SideViewAceLightingEditor : Editor
+    internal sealed class SideViewAceLightingEditor : UnityEditor.Editor
     {
         private static readonly GUIContent WorldAmbient = new GUIContent("场景环境底光",
             "地形、石像等受光场景画片的基础光色。局部灯覆盖越强，底光影响越小。");

@@ -134,7 +134,7 @@ namespace Ossastra.Characters
             if (InputState.currentUpdateType == InputUpdateType.Editor) return;
             Observe(InputState.currentTime);
             if (snapshots.Count == 0) return;
-            resolver.Resolve(snapshots, acceptsPress == null || acceptsPress(), resolved);
+            resolver.Resolve(snapshots, acceptsPress == null || acceptsPress(), resolved, captureInteractionDirection: true);
             foreach (var edge in resolved) Apply(edge);
             resolved.Clear();
             snapshots.Clear();

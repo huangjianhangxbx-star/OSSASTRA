@@ -55,13 +55,14 @@ namespace Ossastra.Characters
     public sealed class CharacterControlCoordinator {public List<CharacterRoot> Characters=new List<CharacterRoot>();public CharacterRoot Current;public int ControlRevision;}
     public sealed class CharacterEquipment
     {
+        public EquipmentItemState StartingBagItem;
         public EquipmentState State; public EquipmentDefinitionSO RightDefinition,LeftDefinition; public bool CanChangeEquipment=true;
         public ICharacterEquipmentInventory Bound;
         public void BindInventory(ICharacterEquipmentInventory slots){Bound=slots;State.BindSlots(slots);}
     }
     public interface ICharacterEquipmentInventory:IEquipmentSlots
     {EquipmentDefinitionSO RightDefinition{get;} EquipmentDefinitionSO LeftDefinition{get;} EquipmentDefinitionSO[] AvailableOffhands{get;}bool TryEquip(EquipmentDefinitionSO definition);}
-    public class SpinePresentation {public void Freeze(object data,object profile){}}
+    public class SpinePresentation {public void Freeze(object data,object profile){} public void ValidateForBody(object data,object profile){}}
     public sealed class EquipmentDefinitionSO {public string definitionId;public bool mainHand;public OffhandKind offhandKind;public SpinePresentation spinePresentation;}
     public sealed class ItemDefinitionSO
     {

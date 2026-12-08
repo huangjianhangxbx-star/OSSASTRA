@@ -171,8 +171,9 @@ namespace Ossastra.SideView.Slice
             if (party != null) party.SetInputCapture(this, false);
         }
 
-        private void OnDisable()
+        protected override void OnDisable()
         {
+            base.OnDisable();
             StopAllCoroutines();
             saving = false;
             ClosePanel();
