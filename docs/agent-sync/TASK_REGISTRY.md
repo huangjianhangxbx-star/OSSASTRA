@@ -1202,3 +1202,6 @@ SV-COMBAT-LAB-02 completed。逐动画校准、正式事件消费、脚步、音
 
 2026-12-08 INTERACT-01 active / unity-writer。交互模块、对应库存/Commerce/正式场景输入和提示适配、教堂交互代理及本任务验证资料。详 tasks/2026-12-08-interact-01.md。
 2026-12-09 INTERACT-01 complete / released。交互根、调查和固定拾取、原教堂接入、隔离存档实测及作者教程已交接。详 tasks/2026-12-08-interact-01.md。
+
+2026-12-09 INTERACT-01-PROMPT active / unity-writer。仅处理横版同行伙伴常驻提示，验证仍可主动互动。
+2026-12-09 INTERACT-01-PROMPT complete / released。首张横版教堂已验收伙伴无头顶提示、J 互动和祭坛提示。

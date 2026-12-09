@@ -1,6 +1,8 @@
 /*
- * 显示交互仲裁选定的目标、伙伴提示和实际按键，不读取或消费玩法输入。
+ * 显示场景物件的交互按键与结果，同行伙伴不显示头顶提示。
  */
+using Ossastra.Characters;
+using Ossastra.Commerce.Runtime;
 using Ossastra.Inventory;
 using Ossastra.Interaction;
 using Ossastra.UI.GameMenu;
@@ -20,7 +22,7 @@ namespace Ossastra.SideView.Slice
         [SerializeField] private GameMenuTheme theme;
         [SerializeField, Min(0)] private float worldHeight = .85f;
         private RectTransform canvas;
-        private PromptRow worldPrompt, partnerPrompt;
+        private PromptRow worldPrompt;
         private Text resultText;
         public InteractionRoot Root => source != null ? source.Root : null;
 
@@ -48,7 +50,6 @@ namespace Ossastra.SideView.Slice
             var font = theme != null ? theme.Font : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             canvas = Canvas(transform, "场景交互提示 Canvas", 120, false);
             worldPrompt = CreateRow("当前目标提示", font);
-            partnerPrompt = CreateRow("伙伴交互提示", font);
             resultText = Label(canvas, "交互结果", new Rect(0, 0, 1000, 70), "", 30, font, TextColor);
             var resultRect = resultText.rectTransform;
             resultRect.anchorMin = resultRect.anchorMax = resultRect.pivot = new Vector2(.5f, .5f);
@@ -84,19 +85,20 @@ namespace Ossastra.SideView.Slice
             var root = Root;
             resultText.text = root != null ? root.FeedbackMessage ?? "" : "";
             bool hasWorld = IsConfigured && root != null && root.TryGetFocus(out var primary) &&
-                Show(worldPrompt, primary, root.PromptAction, root.PromptDirectionalAction, false);
-            bool hasPartner = IsConfigured && root != null && root.TryGetPartnerFocus(out var partner) &&
-                Show(partnerPrompt, partner, root.PartnerPromptAction, null, true);
+                !IsPartyShop(primary, root.Coordinator) &&
+                Show(worldPrompt, primary, root.PromptAction, root.PromptDirectionalAction);
             if (!hasWorld) Hide(worldPrompt);
-            if (!hasPartner) Hide(partnerPrompt);
-            if (!hasWorld || !hasPartner) return;
-
-            Vector2 separation = partnerPrompt.Rect.anchoredPosition - worldPrompt.Rect.anchoredPosition;
-            if (Mathf.Abs(separation.x) < 270f && Mathf.Abs(separation.y) < 56f)
-                partnerPrompt.Rect.anchoredPosition += Vector2.up * (56f - separation.y);
         }
 
-        private bool Show(PromptRow row, InteractionCandidate focus, InputAction action, InputAction direction, bool useKeyboardFallback)
+        private static bool IsPartyShop(InteractionCandidate focus, CharacterControlCoordinator party)
+        {
+            if (!(focus.Target is MerchantShop shop) || !shop.personalShop) return false;
+            foreach (var member in party.Characters)
+                if (member != null && member.gameObject == shop.gameObject) return true;
+            return false;
+        }
+
+        private bool Show(PromptRow row, InteractionCandidate focus, InputAction action, InputAction direction)
         {
             var anchor = focus.UseLegacyPromptHeight ? focus.WorldAnchor + Vector3.up * worldHeight : focus.WorldAnchor;
             var point = worldCamera.WorldToScreenPoint(anchor);
@@ -109,8 +111,6 @@ namespace Ossastra.SideView.Slice
             bool stickUp = false;
             if (device is Gamepad && direction != null)
                 binding = DirectionalLabel(direction, device, out art, out stickUp);
-            if (string.IsNullOrEmpty(binding) && useKeyboardFallback && device is Gamepad)
-                binding = BindingLabel(action, Keyboard.current, out art);
             if (string.IsNullOrEmpty(binding)) return false;
 
             row.Glyph.texture = string.IsNullOrEmpty(art) ? null : Art(art);
@@ -128,7 +128,6 @@ namespace Ossastra.SideView.Slice
         private void OnDisable()
         {
             Hide(worldPrompt);
-            Hide(partnerPrompt);
             if (resultText != null) resultText.text = "";
         }
 
