@@ -33,7 +33,7 @@ namespace Ossastra.Interaction.Editor
             {
                 Field("item", "拾取物品");
                 Field("quantity", "数量（件）");
-                Field("pickupFlame", "拾取圣火", "走近可拾取来源后显示。随物品时，灰色使用普通，蓝色和紫色使用稀有，金色和赤金使用珍贵。");
+                Field("pickupFlame", "拾取圣火", "物品未取时持续显示，走近才出现拾取按键。随物品时，灰色使用普通，蓝色和紫色使用稀有，金色和赤金使用珍贵。");
                 Field("pickupDisplayIcon", "获得提示插图（可选）", "留空时显示物品定义中的图标。");
                 Field("rewardDecoration", "取走后隐藏的装饰", "仅可指定代理下独立的奖励装饰。");
             }
@@ -51,7 +51,8 @@ namespace Ossastra.Interaction.Editor
             editAnchor = GUILayout.Toolbar(editAnchor, AnchorNames);
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
             EditorGUILayout.HelpBox("在 Scene 视图拖动选中的锚点。接触点放在可站立位置的脚底高度。", MessageType.None);
-            serializedObject.ApplyModifiedProperties();
+            if (serializedObject.ApplyModifiedProperties() && Application.isPlaying)
+                point.RefreshFixedPickup();
 
             EditorGUILayout.Space();
             using (new EditorGUI.DisabledScope(true))

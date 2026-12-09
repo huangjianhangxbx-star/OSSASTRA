@@ -73,7 +73,10 @@ namespace Ossastra.Interaction
                 Identities.Add(registeredIdentity, group = new HashSet<SceneInteractable>());
             group.Add(this);
             if (group.Count > 1)
+            {
                 Debug.LogError("同场交互点身份重复，请在副本 Inspector 生成新身份：" + stableId, this);
+                foreach (var point in group) point.RefreshFixedPickup();
+            }
             SceneInteractionRegistry.Register(this);
             if (started) BindAction();
         }
@@ -103,7 +106,7 @@ namespace Ossastra.Interaction
 
         private void OnDisable()
         {
-            CancelInvoke(nameof(RetryPickupBinding));
+            CancelInvoke(nameof(RefreshFixedPickup));
             CancelInvoke(nameof(BindAction));
             SceneInteractionRegistry.Unregister(this);
             if (flame != null) flame.Hide();
@@ -112,6 +115,8 @@ namespace Ossastra.Interaction
             if (!Identities.TryGetValue(registeredIdentity, out var group)) return;
             group.Remove(this);
             if (group.Count == 0) Identities.Remove(registeredIdentity);
+            else if (group.Count == 1)
+                foreach (var remaining in group) remaining.RefreshFixedPickup();
         }
 
         public string ConfigurationError()
@@ -179,11 +184,6 @@ namespace Ossastra.Interaction
         public void Collect(InteractionContext context, InteractionCandidates candidates)
         {
             if (!Accessible(context) || !action.CanOffer(context)) return;
-            if (kind == SceneInteractionKind.Pickup && pickupFlame != PickupFlameStyle.Hidden)
-            {
-                if (flame == null) flame = ScenePickupFlame.Create(transform);
-                flame.Show(ContactWorld, pickupFlame, item.rarity);
-            }
             var text = string.IsNullOrWhiteSpace(promptText) ? action.Prompt : promptText;
             candidates.Offer(new InteractionCandidate(this, stableId, action.Verb, text, ContactWorld, PromptWorld, action.Priority, Execute));
         }
@@ -192,18 +192,29 @@ namespace Ossastra.Interaction
         {
             if (!Accessible(context) || !action.CanOffer(context))
                 return InteractionResult.Reject("目标不再可用，请重新靠近。");
-            var result = action.Execute(context);
-            if (result.Ok && flame != null) flame.Hide();
-            return result;
+            return action.Execute(context);
+        }
+
+        internal void SetPickupVisible(bool hasReward)
+        {
+            if (rewardDecoration != null && rewardDecoration.activeSelf != hasReward)
+                rewardDecoration.SetActive(hasReward);
+
+            if (hasReward && pickupFlame != PickupFlameStyle.Hidden)
+            {
+                if (flame == null) flame = ScenePickupFlame.Create(transform);
+                flame.Show(ContactWorld, pickupFlame, item.rarity);
+            }
+            else if (flame != null) flame.Hide();
         }
 
         internal void AwaitEditableInventory()
         {
-            if (!IsInvoking(nameof(RetryPickupBinding))) Invoke(nameof(RetryPickupBinding), .5f);
+            if (!IsInvoking(nameof(RefreshFixedPickup))) Invoke(nameof(RefreshFixedPickup), .5f);
         }
 
-        // 存档故障恢复没有发布库存 Changed；只在尚未装配的拾取来源等待期间重试。
-        private void RetryPickupBinding()
+        // 等待库存就绪、身份冲突解除或作者在 Play 中修改外观时，重新同步此实例。
+        public void RefreshFixedPickup()
         {
             if (action is FixedPickupAction pickup) pickup.Refresh();
         }

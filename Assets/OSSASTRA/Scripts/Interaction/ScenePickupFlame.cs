@@ -20,7 +20,6 @@ namespace Ossastra.Interaction
         private Material material;
         private Sprite sprite;
         private PickupFlameStyle loadedStyle;
-        private int lastOfferedFrame;
 
         internal static ScenePickupFlame Create(Transform point)
         {
@@ -67,15 +66,8 @@ namespace Ossastra.Interaction
                 if (texture == null) Debug.LogError("找不到拾取圣火图像 " + path, this);
                 image.sprite = sprite;
             }
-            lastOfferedFrame = Time.frameCount;
             transform.SetPositionAndRotation(contact + Vector3.up * .45f, Quaternion.identity);
             if (!gameObject.activeSelf) gameObject.SetActive(true);
-        }
-
-        // 仲裁器本帧没有收到此点的可用候选时，收起光苗。包含超距、切场、窗口捕获及已取空等情况。
-        private void LateUpdate()
-        {
-            if (lastOfferedFrame != Time.frameCount) Hide();
         }
 
         internal void Hide() => gameObject.SetActive(false);

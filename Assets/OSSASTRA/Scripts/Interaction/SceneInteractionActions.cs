@@ -76,10 +76,19 @@ namespace Ossastra.Interaction
 
         internal void Refresh()
         {
-            if (!inventory.Ready || !point.HasUniqueId) return;
+            if (!inventory.Ready || !point.HasUniqueId)
+            {
+                point.SetPickupVisible(false);
+                return;
+            }
             if (!attempted)
             {
-                if (!inventory.CanEditInventory) { point.AwaitEditableInventory(); return; }
+                if (!inventory.CanEditInventory)
+                {
+                    point.SetPickupVisible(false);
+                    point.AwaitEditableInventory();
+                    return;
+                }
                 // 登记可能同步发出 Changed，先占住本次装配。读档未就绪前不播种。
                 attempted = true;
                 mapId = inventory.CurrentMapId;
@@ -87,11 +96,7 @@ namespace Ossastra.Interaction
                 registered = result.Ok;
                 if (!registered) Debug.LogError(result.Reason, point);
             }
-            if (registered && point.RewardDecoration != null)
-            {
-                bool visible = Available;
-                if (point.RewardDecoration.activeSelf != visible) point.RewardDecoration.SetActive(visible);
-            }
+            point.SetPickupVisible(Available);
         }
 
         public InteractionResult Execute(InteractionContext context)
