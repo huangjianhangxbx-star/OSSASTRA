@@ -1211,3 +1211,6 @@ SV-COMBAT-LAB-02 completed。逐动画校准、正式事件消费、脚步、音
 
 2026-12-09 INTERACT-01-PICKUP-VIS active / unity-writer。通用固定拾取圣火可见性、Inspector、作者指南和教堂验证。详 tasks/2026-12-08-interact-01.md。
 2026-12-09 INTERACT-01-PICKUP-VIS complete / released。圣火随固定来源库存显示，靠近控制按键提示；旧版复现与隔离回归见交接记录。
+
+2026-12-09 INTERACT-01-PICKUP-TEXT active / unity-writer。横版固定拾取双行操作提示、教堂提示锚点、对应指南及验证。
+2026-12-09 INTERACT-01-PICKUP-TEXT complete / released。固定拾取的双行提示已核验，第一张教堂石像的提示与圣火水平对齐。

@@ -22,7 +22,7 @@ namespace Ossastra.SideView.Slice
         [SerializeField] private GameMenuTheme theme;
         [SerializeField, Min(0)] private float worldHeight = .85f;
         private RectTransform canvas;
-        private PromptRow worldPrompt;
+        private PromptRow worldPrompt, pickupPrompt;
         private Text resultText;
         public InteractionRoot Root => source != null ? source.Root : null;
 
@@ -32,6 +32,7 @@ namespace Ossastra.SideView.Slice
             public CanvasGroup Opacity;
             public RawImage Glyph;
             public Text Description, Key;
+            public string ActionText;
         }
 
         public bool IsConfigured => source != null && worldCamera != null &&
@@ -50,6 +51,7 @@ namespace Ossastra.SideView.Slice
             var font = theme != null ? theme.Font : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             canvas = Canvas(transform, "场景交互提示 Canvas", 120, false);
             worldPrompt = CreateRow("当前目标提示", font);
+            pickupPrompt = CreatePickupPrompt(font);
             resultText = Label(canvas, "交互结果", new Rect(0, 0, 1000, 70), "", 30, font, TextColor);
             var resultRect = resultText.rectTransform;
             resultRect.anchorMin = resultRect.anchorMax = resultRect.pivot = new Vector2(.5f, .5f);
@@ -78,15 +80,42 @@ namespace Ossastra.SideView.Slice
             return result;
         }
 
+        private PromptRow CreatePickupPrompt(Font font)
+        {
+            var row = Node(canvas, "拾取操作提示", new Rect(0, 0, 440, 114));
+            row.anchorMin = row.anchorMax = Vector2.zero;
+            row.pivot = new Vector2(.5f, 0);
+            var prompt = new PromptRow
+            {
+                Rect = row,
+                Opacity = row.gameObject.AddComponent<CanvasGroup>(),
+                Description = Label(row, "操作说明", new Rect(0, 0, 440, 46), "", 32, font, TextColor),
+                Glyph = Image(row, "键帽", new Rect(188, 50, 64, 64), Color.white),
+                Key = Label(row, "绑定", new Rect(0, 50, 440, 64), "", 42, font, TextColor)
+            };
+            prompt.Description.resizeTextForBestFit = true;
+            prompt.Description.resizeTextMinSize = 19;
+            prompt.Description.resizeTextMaxSize = 32;
+            prompt.Description.supportRichText = false;
+            Shadow(prompt.Description);
+            Shadow(prompt.Key);
+            Hide(prompt);
+            return prompt;
+        }
+
         private void LateUpdate()
         {
             if (worldPrompt == null) return;
             var root = Root;
             resultText.text = root != null ? root.FeedbackMessage ?? "" : "";
-            bool hasWorld = IsConfigured && root != null && root.TryGetFocus(out var primary) &&
-                !IsPartyShop(primary, root.Coordinator) &&
-                Show(worldPrompt, primary, root.PromptAction, root.PromptDirectionalAction);
-            if (!hasWorld) Hide(worldPrompt);
+            PromptRow visible = null;
+            if (IsConfigured && root != null && root.TryGetFocus(out var primary) && !IsPartyShop(primary, root.Coordinator))
+            {
+                var row = primary.Priority == InteractionPriority.FixedPickup ? pickupPrompt : worldPrompt;
+                if (Show(row, primary, root.PromptAction, root.PromptDirectionalAction)) visible = row;
+            }
+            if (visible != worldPrompt) Hide(worldPrompt);
+            if (visible != pickupPrompt) Hide(pickupPrompt);
         }
 
         private static bool IsPartyShop(InteractionCandidate focus, CharacterControlCoordinator party)
@@ -110,7 +139,14 @@ namespace Ossastra.SideView.Slice
             if (string.IsNullOrEmpty(binding) && device is Mouse)
                 binding = BindingLabel(action, Keyboard.current, out art);
             if (device is Gamepad pad && direction != null)
-                binding = DirectionalLabel(direction, pad, out art);
+            {
+                var stickBinding = DirectionalLabel(direction, pad, out var stickArt);
+                if (!string.IsNullOrEmpty(stickBinding))
+                {
+                    binding = stickBinding;
+                    art = stickArt;
+                }
+            }
             if (string.IsNullOrEmpty(binding)) return false;
 
             row.Glyph.texture = art switch
@@ -122,9 +158,27 @@ namespace Ossastra.SideView.Slice
             };
             row.Glyph.enabled = row.Glyph.texture != null;
             row.Key.enabled = !row.Glyph.enabled;
+            if (row == pickupPrompt)
+            {
+                if (art == "UpArrow") binding = "↑";
+                if (row.Key.text != binding || row.ActionText != focus.Text)
+                {
+                    row.ActionText = focus.Text;
+                    row.Description.text = art switch
+                    {
+                        "LeftStickUp" => "向上推左摇杆" + focus.Text,
+                        "DpadUp" => "按十字键上" + focus.Text,
+                        _ => "按 " + binding + " " + focus.Text
+                    };
+                }
+                row.Rect.anchoredPosition = local - canvas.rect.min;
+            }
+            else
+            {
+                row.Description.text = focus.Text;
+                row.Rect.anchoredPosition = local - canvas.rect.min - new Vector2(54, 0);
+            }
             row.Key.text = binding;
-            row.Description.text = focus.Text;
-            row.Rect.anchoredPosition = local - canvas.rect.min - new Vector2(54, 0);
             if (!row.Rect.gameObject.activeSelf) row.Rect.gameObject.SetActive(true);
             row.Opacity.alpha = Mathf.MoveTowards(row.Opacity.alpha, 1f, Time.unscaledDeltaTime / .14f);
             return true;
@@ -133,12 +187,13 @@ namespace Ossastra.SideView.Slice
         private void OnDisable()
         {
             Hide(worldPrompt);
+            Hide(pickupPrompt);
             if (resultText != null) resultText.text = "";
         }
 
         private static void Hide(PromptRow row)
         {
-            if (row == null) return;
+            if (row == null || !row.Rect.gameObject.activeSelf) return;
             row.Opacity.alpha = 0;
             row.Rect.gameObject.SetActive(false);
         }

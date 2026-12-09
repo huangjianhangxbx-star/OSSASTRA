@@ -6005,7 +6005,7 @@ MonoBehaviour:
   promptText: 
   visualTarget: {fileID: 1239702308}
   contactOffset: {x: 0, y: 0, z: 0}
-  promptOffset: {x: 1.35, y: 2.85, z: 0}
+  promptOffset: {x: 0, y: 2.85, z: 0}
   horizontalRange: 1.8
   maxHeight: 0.5
   requiresGrounded: 1
