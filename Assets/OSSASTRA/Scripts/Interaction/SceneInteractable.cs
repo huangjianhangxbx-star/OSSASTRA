@@ -30,11 +30,14 @@ namespace Ossastra.Interaction
         [SerializeField] private ItemDefinitionSO item;
         [SerializeField, Min(1)] private int quantity = 1;
         [SerializeField] private GameObject rewardDecoration;
+        [SerializeField] private PickupFlameStyle pickupFlame;
+        [SerializeField] private Sprite pickupDisplayIcon;
 
         private static readonly Dictionary<(int, string), HashSet<SceneInteractable>> Identities = new();
         private (int, string) registeredIdentity;
         private readonly RaycastHit[] hits = new RaycastHit[12];
         private IScenePointAction action;
+        private ScenePickupFlame flame;
         private bool started;
 
         public string StableId => stableId;
@@ -42,6 +45,7 @@ namespace Ossastra.Interaction
         public string Title => string.IsNullOrWhiteSpace(inspectTitle) ? DisplayName : inspectTitle;
         public string Body => inspectText != null ? inspectText.text : inspectBody;
         public ItemDefinitionSO Item => item;
+        public Sprite PickupDisplayIcon => pickupDisplayIcon != null ? pickupDisplayIcon : item?.icon;
         public int Quantity => quantity;
         public SceneInteractionKind Kind => kind;
         public bool HasUniqueId => Identities.TryGetValue(registeredIdentity, out var group) && group.Count == 1;
@@ -102,6 +106,7 @@ namespace Ossastra.Interaction
             CancelInvoke(nameof(RetryPickupBinding));
             CancelInvoke(nameof(BindAction));
             SceneInteractionRegistry.Unregister(this);
+            if (flame != null) flame.Hide();
             action?.Unbind();
             action = null;
             if (!Identities.TryGetValue(registeredIdentity, out var group)) return;
@@ -174,6 +179,11 @@ namespace Ossastra.Interaction
         public void Collect(InteractionContext context, InteractionCandidates candidates)
         {
             if (!Accessible(context) || !action.CanOffer(context)) return;
+            if (kind == SceneInteractionKind.Pickup && pickupFlame != PickupFlameStyle.Hidden)
+            {
+                if (flame == null) flame = ScenePickupFlame.Create(transform);
+                flame.Show(ContactWorld, pickupFlame, item.rarity);
+            }
             var text = string.IsNullOrWhiteSpace(promptText) ? action.Prompt : promptText;
             candidates.Offer(new InteractionCandidate(this, stableId, action.Verb, text, ContactWorld, PromptWorld, action.Priority, Execute));
         }
@@ -182,7 +192,9 @@ namespace Ossastra.Interaction
         {
             if (!Accessible(context) || !action.CanOffer(context))
                 return InteractionResult.Reject("目标不再可用，请重新靠近。");
-            return action.Execute(context);
+            var result = action.Execute(context);
+            if (result.Ok && flame != null) flame.Hide();
+            return result;
         }
 
         internal void AwaitEditableInventory()

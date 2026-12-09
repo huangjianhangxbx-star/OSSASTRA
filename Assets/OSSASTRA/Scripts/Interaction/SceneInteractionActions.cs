@@ -53,10 +53,11 @@ namespace Ossastra.Interaction
     {
         private SceneInteractable point;
         private InventorySession inventory;
+        private InventoryView view;
         private string mapId;
         private bool attempted, registered;
         public string Verb => "pickup";
-        public string Prompt => "拾取";
+        public string Prompt => "拾取道具";
         public InteractionPriority Priority => InteractionPriority.FixedPickup;
         private bool Available => registered && inventory != null && inventory.Ready && inventory.CurrentMapId == mapId &&
             inventory.HasFixedPickup(mapId, point.StableId);
@@ -67,6 +68,7 @@ namespace Ossastra.Interaction
         {
             point = source;
             inventory = services.SceneInventory;
+            view = services.SceneView;
             if (inventory == null) { Debug.LogError("固定拾取缺少同场库存服务。", point); return; }
             inventory.Changed += Refresh;
             Refresh();
@@ -95,9 +97,21 @@ namespace Ossastra.Interaction
         public InteractionResult Execute(InteractionContext context)
         {
             if (inventory.Coordinator != context.Coordinator) return InteractionResult.Reject("当前主控不属于此库存会话。");
+            var host = InteractionRoot.ForScene(context.Scene);
+            if (host == null || !host.isActiveAndEnabled || view == null || !view.IsPresentationReady ||
+                view.HasCommerceCapture || view.IsOpen)
+                return InteractionResult.Reject("当前无法显示获取道具提示。");
+            var receipt = host.GetComponent<ScenePickupReceipt>();
+            if (receipt == null) receipt = host.gameObject.AddComponent<ScenePickupReceipt>();
+            if (!receipt.Prepare(view)) return InteractionResult.Reject("获取道具提示正在使用。");
+
+            var item = point.Item;
+            var icon = point.PickupDisplayIcon;
+            int count = point.Quantity;
             var result = inventory.TakeFixedPickup(mapId, point.StableId, context.Actor, context.Revision);
-            return result.Ok ? InteractionResult.Success("已拾取 " + point.Item.displayName + " ×" + point.Quantity)
-                : InteractionResult.Reject(result.Reason);
+            if (!result.Ok) return InteractionResult.Reject(result.Reason);
+            receipt.Show(view, context, item, icon, count);
+            return InteractionResult.Success();
         }
 
         public void Unbind()

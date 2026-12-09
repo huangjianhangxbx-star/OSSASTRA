@@ -27,6 +27,8 @@ namespace Ossastra.UserInterface
         private ICharacterHudPort port;
         private Canvas canvas;
         private RectTransform surface,popup,modal;
+        private CanvasGroup quickSlotPresentation;
+        private bool quickSlotsCovered;
         private Font font,mono;
         private readonly List<(Text text,int size,int minimum)> typography=new List<(Text,int,int)>();
         private Card hero,companion;
@@ -164,10 +166,22 @@ namespace Ossastra.UserInterface
         private void BuildQuickSlots()
         {
             var g=Cluster("QuickCluster",23,5,866,110,new Vector2(.5f,0));
+            quickSlotPresentation = g.gameObject.AddComponent<CanvasGroup>();
+            SetQuickSlotsCovered(quickSlotsCovered);
             var bag=Picture(g,"Backpack",new Rect(0,0,73,110),skin.square,Color.gray,true);Label(bag.transform,"Unavailable",new Rect(0,0,73,110),"Tab\n背包 · 未接入",12,edge);
             Picture(g,"SlotsBase",new Rect(82,0,784,110),null,ink,true);
             for(int i=0;i<10;i++)
             {var r=Node(g,"QuickSlot"+(i+1),new Rect(88+i*77.2f,6,77.2f,98));if(i<9)Picture(r,"Divider",new Rect(76,0,1,98),null,new Color32(140,169,163,51));Label(r,"Key",new Rect(7,4,60,20),((i+1)%10).ToString(),13,edge,TextAnchor.MiddleLeft,true);Label(r,"Unavailable",new Rect(2,35,72,30),"未接入",9,edge);}
+        }
+
+        // 仅覆盖底部快捷栏的呈现，不切换 HUD 或任一快捷格本身的开关。
+        internal void SetQuickSlotsCovered(bool covered)
+        {
+            quickSlotsCovered = covered;
+            if (quickSlotPresentation == null) return;
+            quickSlotPresentation.alpha = covered ? 0f : 1f;
+            quickSlotPresentation.interactable = !covered;
+            quickSlotPresentation.blocksRaycasts = !covered;
         }
         private void BuildVitality()
         {

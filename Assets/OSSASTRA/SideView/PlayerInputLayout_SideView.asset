@@ -443,6 +443,14 @@ MonoBehaviour:
     m_Interactions: 
     m_SingletonActionBindings:
     - m_Name: 
+      m_Id: 590e5c33-fc8b-4d13-acfa-9f428864491d
+      m_Path: <Keyboard>/upArrow
+      m_Interactions: 
+      m_Processors: 
+      m_Groups: 
+      m_Action: Interact
+      m_Flags: 0
+    - m_Name: 
       m_Id: f2159dc1-8259-4e88-8714-b31875242735
       m_Path: <Keyboard>/w
       m_Interactions: 

@@ -1205,3 +1205,6 @@ SV-COMBAT-LAB-02 completed。逐动画校准、正式事件消费、脚步、音
 
 2026-12-09 INTERACT-01-PROMPT active / unity-writer。仅处理横版同行伙伴常驻提示，验证仍可主动互动。
 2026-12-09 INTERACT-01-PROMPT complete / released。首张横版教堂已验收伙伴无头顶提示、J 互动和祭坛提示。
+
+2026-12-09 INTERACT-01-REWARD active / unity-writer。教堂固定拾取的稀有度光苗、设备提示、确认薄幕和横版试玩。
+2026-12-09 INTERACT-01-REWARD complete / released。横版教堂键鼠、手柄拾取和确认、快捷栏恢复、空来源冷读已验证。

@@ -30,7 +30,7 @@ namespace Ossastra.SideView.Slice
         {
             public RectTransform Rect;
             public CanvasGroup Opacity;
-            public RawImage Glyph, Arrow;
+            public RawImage Glyph;
             public Text Description, Key;
         }
 
@@ -69,7 +69,6 @@ namespace Ossastra.SideView.Slice
                 Rect = row,
                 Opacity = row.gameObject.AddComponent<CanvasGroup>(),
                 Glyph = Image(row, "键帽", new Rect(0, 3, 45, 45), Color.white),
-                Arrow = ArtImage(row, "推杆方向", new Rect(30, 1, 24, 24), Color.white, "DpadUp"),
                 Key = Label(row, "绑定", new Rect(0, 0, 54, 50), "", 23, font, TextColor),
                 Description = Label(row, "动作", new Rect(58, 0, 262, 50), "", 30, font, TextColor, TextAnchor.MiddleLeft)
             };
@@ -106,16 +105,22 @@ namespace Ossastra.SideView.Slice
                 !RectTransformUtility.ScreenPointToLocalPointInRectangle(canvas, point, null, out var local))
                 return false;
 
-            var device = FindDevice(Root);
+            var device = InteractionPromptDevice.Current;
             string binding = BindingLabel(action, device, out string art);
-            bool stickUp = false;
-            if (device is Gamepad && direction != null)
-                binding = DirectionalLabel(direction, device, out art, out stickUp);
+            if (string.IsNullOrEmpty(binding) && device is Mouse)
+                binding = BindingLabel(action, Keyboard.current, out art);
+            if (device is Gamepad pad && direction != null)
+                binding = DirectionalLabel(direction, pad, out art);
             if (string.IsNullOrEmpty(binding)) return false;
 
-            row.Glyph.texture = string.IsNullOrEmpty(art) ? null : Art(art);
+            row.Glyph.texture = art switch
+            {
+                "UpArrow" => InteractionPromptDevice.ArrowKey,
+                "LeftStickUp" => InteractionPromptDevice.LeftStickUp,
+                null => null,
+                _ => Art(art)
+            };
             row.Glyph.enabled = row.Glyph.texture != null;
-            row.Arrow.enabled = stickUp && row.Arrow.texture != null;
             row.Key.enabled = !row.Glyph.enabled;
             row.Key.text = binding;
             row.Description.text = focus.Text;
@@ -138,14 +143,6 @@ namespace Ossastra.SideView.Slice
             row.Rect.gameObject.SetActive(false);
         }
 
-        private static InputDevice FindDevice(InteractionRoot interaction)
-        {
-            var inputs = interaction.Coordinator.InputSources;
-            var device = InputSystem.GetDeviceById(inputs.MoveDeviceId) ?? InputSystem.GetDeviceById(inputs.AimDeviceId);
-            if (device is Gamepad || device is Keyboard) return device;
-            return Keyboard.current != null ? Keyboard.current : (InputDevice)Gamepad.current;
-        }
-
         private static string BindingLabel(InputAction action, InputDevice device, out string art)
         {
             art = null;
@@ -158,6 +155,7 @@ namespace Ossastra.SideView.Slice
                 if (control == null) continue;
                 art = control.name switch
                 {
+                    "upArrow" => "UpArrow",
                     "w" => "W",
                     "f" => "F",
                     "buttonSouth" => "A",
@@ -169,20 +167,16 @@ namespace Ossastra.SideView.Slice
             return null;
         }
 
-        private static string DirectionalLabel(InputAction action, InputDevice device, out string art, out bool stickUp)
+        private static string DirectionalLabel(InputAction action, Gamepad device, out string art)
         {
             art = null;
-            stickUp = false;
             foreach (var binding in action.bindings)
             {
                 if (binding.isComposite || binding.isPartOfComposite || string.IsNullOrEmpty(binding.effectivePath)) continue;
                 var direction = InputControlPath.TryFindControl<InputControl<Vector2>>(device, binding.effectivePath);
                 if (direction == null) continue;
-                if (direction is StickControl stick && stick == ((Gamepad)device).leftStick)
-                {
+                if (direction is StickControl stick && stick == device.leftStick)
                     art = "LeftStickUp";
-                    stickUp = true;
-                }
                 if (direction is DpadControl) art = "DpadUp";
                 return direction.name == "leftStick" ? "LS ↑" : direction.shortDisplayName + " ↑";
             }
