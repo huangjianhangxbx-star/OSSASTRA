@@ -177,7 +177,7 @@ namespace Ossastra.Interaction
             if (result.Ok) current = partner = default;
         }
 
-        private void Feedback(string message)
+        internal void Feedback(string message)
         {
             host.Feedback(message);
             lastMessage = message;

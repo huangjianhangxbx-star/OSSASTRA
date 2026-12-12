@@ -1,4 +1,6 @@
+// 交互点的配置、范围与身份检查。蓝花存档需与交互入口共用本场的库存会话。
 using System;
+using Ossastra.Commerce.Runtime;
 using Ossastra.Inventory;
 using Ossastra.UserInterface;
 using UnityEditor;
@@ -10,7 +12,7 @@ namespace Ossastra.Interaction.Editor
     public sealed class SceneInteractableEditor : UnityEditor.Editor
     {
         private int editAnchor;
-        private static readonly string[] KindNames = { "调查文字", "拾取道具" };
+        private static readonly string[] KindNames = { "调查文字", "拾取道具", "蓝花存档" };
         private static readonly string[] AnchorNames = { "接触点", "提示点" };
 
         public override void OnInspectorGUI()
@@ -20,7 +22,7 @@ namespace Ossastra.Interaction.Editor
             var kind = serializedObject.FindProperty("kind");
             kind.enumValueIndex = EditorGUILayout.Popup("交互行为", kind.enumValueIndex, KindNames);
             Field("displayName", "物件名称", "空白时沿用物件名称。");
-            Field("promptText", "靠近提示", "空白时按行为显示「调查」或「拾取」。");
+            Field("promptText", "靠近提示", "留空时按行为显示「调查」「拾取道具」或「存档」。");
             Field("visualTarget", "绑定的场景表现", "用于标明祭坛、石像等原物体，遮挡检查忽略其自身碰撞。");
 
             if (kind.enumValueIndex == (int)SceneInteractionKind.Inspect)
@@ -28,6 +30,10 @@ namespace Ossastra.Interaction.Editor
                 Field("inspectTitle", "阅读标题");
                 Field("inspectBody", "调查正文");
                 Field("inspectText", "复用文本（可选）", "指定后使用该资产的正文。");
+            }
+            else if (kind.intValue == (int)SceneInteractionKind.SaveFlower)
+            {
+                EditorGUILayout.HelpBox("与蓝花表现放在同一物体上。每朵花按地图和实例身份记录，开花后仍可再次存档。直接试玩地图时，激活状态仅在本次试玩内保留。", MessageType.Info);
             }
             else
             {
@@ -121,6 +127,14 @@ namespace Ossastra.Interaction.Editor
             if (inventory == null || view == null || inventory.gameObject.scene != scene || view.gameObject.scene != scene)
             {
                 EditorGUILayout.HelpBox("地图交互入口需绑定本场的库存会话与背包界面。", MessageType.Error);
+                return;
+            }
+            if (point.Kind == SceneInteractionKind.SaveFlower)
+            {
+                foreach (var root in scene.GetRootGameObjects())
+                    foreach (var service in root.GetComponentsInChildren<CommerceService>())
+                        if (service.isActiveAndEnabled && service.inventory == inventory) return;
+                EditorGUILayout.HelpBox("蓝花存档需要启用本场的地图存档服务（CommerceService），并与交互入口共用库存会话。", MessageType.Error);
                 return;
             }
             if (point.Kind != SceneInteractionKind.Pickup) return;

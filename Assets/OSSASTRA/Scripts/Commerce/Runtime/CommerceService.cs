@@ -1,5 +1,6 @@
 /* 脚本：CommerceService
  * 功能：本地图唯一交易与共同保存组装根；接入账本、uGUI及显式领域值载荷，同修订串行保存。
+ * 蓝花：按地图与实例身份保存，正式档按已落盘修订确认激活，编辑器直跑只保留本次试玩。
  * 时序：Awake注入库存启动适配器；按场景配置检查启动会话，随后先恢复，只有Missing才播种；Ready后才开放交互。
  * 退出：普通/退出保存统一记录已接受快照的修订与序号；依赖释放后只复用匹配的完整检查点，仍等待原writer排空。
  * 边界：不更新角色子模块、动画或音声，不暂停世界。后台只接收主线程冻结的字节。
@@ -39,6 +40,7 @@ namespace Ossastra.Commerce.Runtime
         public CommerceSaveStatus SaveStatus=>saves?.Status;
         // 地图直跑只启用内存互动，换区与其他持久化参与者仍读取正式就绪状态。
         public bool Ready=>saves!=null&&InteractionReady;
+        internal bool IsMapPreview => editorInventoryPreview;
         private bool InteractionReady=>isActiveAndEnabled&&initialized&&inventory!=null&&inventory.Ready;
         private bool CanEditCommerce=>editorInventoryPreview||saves?.Status.CanEdit==true;
         public string Diagnostic {get;private set;}="尚未初始化";
@@ -234,6 +236,7 @@ namespace Ossastra.Commerce.Runtime
         private readonly Dictionary<string,MerchantShop> targets=new Dictionary<string,MerchantShop>(StringComparer.Ordinal);
         private readonly Dictionary<string,TradeQuote> quotes=new Dictionary<string,TradeQuote>(StringComparer.Ordinal);
         private readonly HashSet<string> dialogueFlags=new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, long> flowerRevisions = new Dictionary<string, long>(StringComparer.Ordinal);
         private CommerceDialogue dialogue;
         private string currentTarget,currentActor;
         private long revision,sessionGeneration,loadedSequence;
@@ -329,6 +332,7 @@ namespace Ossastra.Commerce.Runtime
                     foreach(var target in targets.Values)
                         if(!Economy.HasMerchant(target.Id))Economy.RegisterMerchant(target.definition.Freeze(),target.Id);
                     foreach(var flag in decoded.dialogueFlags)dialogueFlags.Add(flag);
+                    foreach (var id in decoded.SaveFlowerIds) flowerRevisions.Add(id, 0);
                     revision=decoded.revision;loadedSequence=loaded.Snapshot.SaveSequence;
                     Diagnostic="已恢复经济档案（尚未开放交互）";
                 }
@@ -384,6 +388,9 @@ namespace Ossastra.Commerce.Runtime
             foreach(var target in targets.Values)
             {var saved=value.economy.merchants.FirstOrDefault(m=>m.instanceId==target.Id);if(saved!=null&&saved.definitionId!=target.definition.definitionId)return "已保存商人ID与当前目录冲突";}
             if(value.dialogueFlags.Any(string.IsNullOrWhiteSpace)||value.dialogueFlags.Distinct().Count()!=value.dialogueFlags.Length)return "对话标记重复或缺失";
+            if (value.SaveFlowerIds == null || value.SaveFlowerIds.Any(id => !ValidFlowerKey(id)) ||
+                value.SaveFlowerIds.Distinct(StringComparer.Ordinal).Count() != value.SaveFlowerIds.Length)
+                return "蓝花存档点身份无效或重复";
             // 先在脱离活状态的候选账本验证领域，再验证宿主字段，避免半本账被启用。
             var probe=new InventoryLedger();foreach(var definition in inventory.InventoryDefinitions)probe.Register(definition);
             using(var economy=new CommerceEconomy(probe,this))
@@ -449,8 +456,59 @@ namespace Ossastra.Commerce.Runtime
             economy.dialogueFlags=dialogueFlags.OrderBy(x=>x,StringComparer.Ordinal).ToArray();
             economy.ownerKeys=inventory.Coordinator.Characters.Select(c=>c.ActorId).ToArray();
             return new CommerceRuntimeSnapshot{revision=revision,economy=economy,inventoryRuntime=inventory.CaptureRuntimeState(),dialogueFlags=economy.dialogueFlags,
+                SaveFlowerIds = flowerRevisions.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
                 merchantIds=economy.merchants.Select(m=>m.instanceId).OrderBy(x=>x,StringComparer.Ordinal).ToArray(),ownerIds=economy.ownerKeys,sections=snapshotParticipants.Capture()};
         }
+
+        private static bool ValidFlowerId(string id) => !string.IsNullOrWhiteSpace(id) &&
+            id.Length <= 128 && id.Trim() == id && id.IndexOf(':') < 0;
+
+        private static bool ValidFlowerKey(string key)
+        {
+            int separator = key?.IndexOf(':') ?? -1;
+            return separator > 0 && ValidFlowerId(key.Substring(0, separator)) &&
+                ValidFlowerId(key.Substring(separator + 1));
+        }
+
+        // 地图直跑可以没有伙伴店。背包就绪即支持临时激活，不要求经济服务创建写盘会话。
+        private bool FlowerReady => Ready || (IsMapPreview && isActiveAndEnabled && inventory != null && inventory.Ready);
+
+        internal bool CanSaveFlower => FlowerReady && !closing && !flushInProgress && !finalizingPersistence &&
+            ValidFlowerId(mapId) && (IsMapPreview || SaveStatus is { IsClosing: false, IsClosed: false });
+
+        // 新激活与库存一并进入待写快照。写盘失败时保留待重试状态，表现只能看到已写出的修订。
+        internal bool IsFlowerActive(string stableId) => FlowerReady && ValidFlowerId(stableId) &&
+            flowerRevisions.TryGetValue(mapId + ":" + stableId, out var activatedAt) &&
+            (activatedAt == 0 || SaveStatus?.PersistedRevision >= activatedAt);
+
+        /// <summary>已开花也可再次保存。预览仅确认会话内激活，由调用方区分试玩提示。</summary>
+        internal async System.Threading.Tasks.Task<bool> SaveFlowerAsync(string stableId)
+        {
+            if (!CanSaveFlower || !ValidFlowerId(stableId)) return false;
+            string key = mapId + ":" + stableId;
+            if (IsMapPreview)
+            {
+                flowerRevisions[key] = 0;
+                return true;
+            }
+
+            // 仅在玩家再次操作时重试。恢复原保存屏障后才能接受另一个存档点。
+            if (SaveStatus.HasFailure)
+            {
+                flushInProgress = true;
+                try { if (!await RetrySaveAsync()) return false; }
+                finally { flushInProgress = false; }
+                if (!CanSaveFlower || !CanEditCommerce) return false;
+                if (flowerRevisions.ContainsKey(key) && SaveStatus.IsSaved) return true;
+            }
+            if (!flowerRevisions.ContainsKey(key))
+            {
+                MarkDirty();
+                flowerRevisions.Add(key, revision);
+            }
+            return await FlushBeforeSceneChangeAsync();
+        }
+
         public void RequestSave()
         {
             if(!Ready||closing||saves==null)return;

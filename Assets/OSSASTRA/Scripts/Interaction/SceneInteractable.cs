@@ -1,5 +1,5 @@
 /*
- * 场景作者配置与范围资格。输入由 InteractionRoot 仲裁，调查和拾取由各自行为提交。
+ * 场景作者配置与范围资格。输入由 InteractionRoot 仲裁，调查、拾取和存档由各自行为提交。
  * 稳定身份只在作者创建或显式修复时生成，运行中不改写存档身份。
  */
 using System;
@@ -12,7 +12,7 @@ namespace Ossastra.Interaction
 {
     using ItemDefinitionSO = Ossastra.Characters.ItemDefinitionSO;
 
-    public enum SceneInteractionKind { Inspect, Pickup }
+    public enum SceneInteractionKind { Inspect, Pickup, SaveFlower = 3 }
 
     [DisallowMultipleComponent, AddComponentMenu("OSSASTRA/场景交互/交互点")]
     public sealed class SceneInteractable : MonoBehaviour, ISceneInteractionProvider
@@ -100,13 +100,19 @@ namespace Ossastra.Interaction
             }
             if (!host.TryGetComponent<InventoryInteraction>(out var services))
             { Debug.LogError("此交互根缺少调查窗口和固定拾取需要的地图服务接线。", this); return; }
-            action = kind == SceneInteractionKind.Pickup ? new FixedPickupAction() : new InspectAction();
+            action = kind switch
+            {
+                SceneInteractionKind.Pickup => new FixedPickupAction(),
+                SceneInteractionKind.SaveFlower => new SaveFlowerAction(),
+                _ => new InspectAction()
+            };
             action.Bind(this, services);
         }
 
         private void OnDisable()
         {
             CancelInvoke(nameof(RefreshFixedPickup));
+            CancelInvoke(nameof(RestoreFlower));
             CancelInvoke(nameof(BindAction));
             SceneInteractionRegistry.Unregister(this);
             if (flame != null) flame.Hide();
@@ -130,6 +136,12 @@ namespace Ossastra.Interaction
                 return "锚点与范围必须是有限数，水平范围须大于零，高差不能为负。";
             if (kind == SceneInteractionKind.Inspect)
                 return string.IsNullOrWhiteSpace(Body) ? "请填写调查正文或指定含文字的文本资产。" : null;
+            if (kind == SceneInteractionKind.SaveFlower)
+            {
+                if (!TryGetComponent<SaveFlowerView>(out var flower) || !flower.enabled)
+                    return "请在交互点所在物体上添加并启用蓝花存档点表现（SaveFlowerView）。";
+                return flower.Configured ? null : "请在蓝花存档点表现中指定带蓝花材质的「主花与光效」。";
+            }
             if (kind != SceneInteractionKind.Pickup) return "未知的交互行为。";
             if (item == null || string.IsNullOrWhiteSpace(item.definitionId)) return "请选择有稳定定义 ID 的物品。";
             if (quantity < 1 || quantity > (item.equipment != null ? 1 : item.maxStack))
@@ -207,6 +219,13 @@ namespace Ossastra.Interaction
             }
             else if (flame != null) flame.Hide();
         }
+
+        internal void AwaitFlowerRestore()
+        {
+            if (!IsInvoking(nameof(RestoreFlower))) Invoke(nameof(RestoreFlower), .2f);
+        }
+
+        private void RestoreFlower() => (action as SaveFlowerAction)?.Refresh();
 
         internal void AwaitEditableInventory()
         {
