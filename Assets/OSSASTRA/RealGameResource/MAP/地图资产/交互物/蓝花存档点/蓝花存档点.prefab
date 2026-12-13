@@ -86,10 +86,15 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   flower: {fileID: 231503470211048690}
-  gather: 2
-  bloom: 0.6
-  settle: 0.4
+  gather: 3.18
+  bloom: 0.87
+  settle: 2.8
   pulse: 0.75
+  flowerBedMaterial: {fileID: 2100000, guid: b14fe3ea6e13018409cf34d31f112a8f, type: 2}
+  bedRadius: 6.5
+  haloStrength: 1
+  gold: 0.72
+  dust: 1
   windStrength: 1
   windSpeed: 1
 --- !u!114 &2281767080775002891
@@ -122,6 +127,8 @@ MonoBehaviour:
   - 8.55
   - 10.42
   - 12.7
+  activationClip: {fileID: 8300000, guid: 0ef0f4fbe1197b643ba27d858b4f758e, type: 3}
+  activationGain: 0.65
 --- !u!1 &4770156212741620836
 GameObject:
   m_ObjectHideFlags: 0

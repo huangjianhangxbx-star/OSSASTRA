@@ -40,6 +40,14 @@ namespace Ossastra.Interaction
         [SerializeField, InspectorName("花心闪光时刻（秒）"), Tooltip("两套原音共用。按闪音文件的时间标记填写，清空可关闭同步闪光。")]
         private float[] flashes = { 3.48f, 5.92f, 8.55f, 10.42f, 12.70f };
 
+        [Header("首次激活")]
+        [SerializeField, InspectorName("激活音效"), Tooltip("首次存档成功时播放一次。原音在 2.82 秒落下星露、3.85 秒绽放，余音自然结束。")]
+        private AudioClip activationClip;
+        [SerializeField, Range(0, 1), InspectorName("激活音量")] private float activationGain = .65f;
+
+        private SfxSourceHandle activationSource;
+        private SfxEventDefinitionSO activation;
+        private long activationId;
         private CharacterControlCoordinator coordinator;
         private SaveFlowerView view;
         private SfxSourceHandle source;
@@ -70,16 +78,55 @@ namespace Ossastra.Interaction
             return Mathf.SmoothStep(0, 1, Mathf.InverseLerp(far, near, distance));
         }
 
+        private SfxBus Bus => useAmbienceBus ? SfxBus.Ambience : SfxBus.Interaction;
+
+        private bool CanPlay(AudioOwner root) => root != null && root.SfxAvailable &&
+            gameObject.scene == SceneManager.GetActiveScene() && root.UnifiedMix.EffectiveSfxGain(Bus) > 0;
+
+        // 独立于循环双轨，离开听距、切换方案或演出收束均不裁掉尾音。
+        internal void PlayActivation(float elapsed)
+        {
+            var root = AudioOwner.Instance;
+            elapsed = Mathf.Max(0, elapsed);
+            if (!Application.isPlaying || !isActiveAndEnabled || activationSource != null ||
+                activationClip == null || elapsed >= activationClip.length || activationGain <= 0 || volume <= 0 ||
+                !CanPlay(root) || !Ready(activationClip))
+                return;
+
+            activationSource = root.RegisterSfxSource("save-flower-activation:" + GetInstanceID());
+            if (activationSource == null) return;
+            activation = CreateTrack(activationClip, Bus, "activation", false);
+            activation.volume = volume * activationGain;
+            // 等待存档确认期间演出已经推进，按已过秒数跳到音轨对应采样。
+            var playback = new SfxPlaybackSettings(activation.volume, 1, 1, elapsed * 1000f);
+            var decision = root.SubmitSceneSfx(activationSource, activation, "activation", transform.position, playback: playback);
+            activationId = decision.VoiceId;
+            if (!decision.Accepted || !root.Sfx.TryGetVoice(activationId, out _)) StopActivation();
+        }
+
+        internal void StopActivation()
+        {
+            activationSource?.Dispose();
+            activationSource = null;
+            if (activation != null) Destroy(activation);
+            activation = null;
+            activationId = 0;
+        }
+
         private void LateUpdate()
         {
             var root = AudioOwner.Instance;
-            var bus = useAmbienceBus ? SfxBus.Ambience : SfxBus.Interaction;
-            if (root == null || !root.SfxAvailable || gameObject.scene != SceneManager.GetActiveScene() ||
-                root.UnifiedMix.EffectiveSfxGain(bus) <= 0)
+            var bus = Bus;
+            if (!CanPlay(root))
             {
+                StopActivation();
                 Release();
                 return;
             }
+
+            if (activationSource != null && (activationSource.IsDisposed || activationSource.WorldScopeId != root.WorldScopeId ||
+                !root.Sfx.TryGetVoice(activationId, out _)))
+                StopActivation();
 
             AudioClip a = preset == Voice.Echo ? echoAir : shimmerAir;
             AudioClip g = preset == Voice.Echo ? echoGlints : shimmerGlints;
@@ -132,23 +179,34 @@ namespace Ossastra.Interaction
         private static bool Matches(SfxEventDefinitionSO track, AudioClip clip, SfxBus bus) =>
             track == null ? clip == null : track.clips[0] == clip && track.bus == bus;
 
-        private bool StartTrack(AudioClip clip, SfxBus bus, double start, string layer,
-            ref SfxEventDefinitionSO track, out long id)
+        private static bool Ready(AudioClip clip)
         {
-            id = 0;
-            if (clip == null) return true;
             if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
-            if (clip.loadState != AudioDataLoadState.Loaded) return false;
-            track = ScriptableObject.CreateInstance<SfxEventDefinitionSO>();
+            return clip.loadState == AudioDataLoadState.Loaded;
+        }
+
+        private static SfxEventDefinitionSO CreateTrack(AudioClip clip, SfxBus bus, string layer, bool loop)
+        {
+            var track = ScriptableObject.CreateInstance<SfxEventDefinitionSO>();
             track.hideFlags = HideFlags.HideAndDontSave;
             track.eventId = "interaction.save-flower." + layer;
             track.clips = new[] { clip };
             track.bus = bus;
             track.volume = 1;
-            track.priority = 20;
-            track.maxPerSource = 2;
-            track.loop = true;
+            track.priority = loop ? 20 : 70;
+            track.maxPerSource = loop ? 2 : 1;
+            track.loop = loop;
             track.provenance = "蓝花存档点 / " + clip.name;
+            return track;
+        }
+
+        private bool StartTrack(AudioClip clip, SfxBus bus, double start, string layer,
+            ref SfxEventDefinitionSO track, out long id)
+        {
+            id = 0;
+            if (clip == null) return true;
+            if (!Ready(clip)) return false;
+            track = CreateTrack(clip, bus, layer, true);
             var decision = owner.SubmitSceneLoop(source, track, layer, transform.position, start);
             id = decision.VoiceId;
             return decision.Accepted && owner.SfxPlayer.SetVoice(id, transform.position, 0);
@@ -167,7 +225,11 @@ namespace Ossastra.Interaction
             nextAttempt = Time.unscaledTime + .65f;
         }
 
-        private void OnDisable() => Release();
+        private void OnDisable()
+        {
+            StopActivation();
+            Release();
+        }
 
         private void Release()
         {

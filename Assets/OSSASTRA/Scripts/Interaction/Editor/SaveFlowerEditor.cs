@@ -16,6 +16,7 @@ namespace Ossastra.Interaction.Editor
             if (DrawDefaultInspector() && !EditorUtility.IsPersistent(flower))
             {
                 flower.RefreshWind();
+                if (preview) { flower.EndPreview(); flower.Preview(phase); }
                 SceneView.RepaintAll();
             }
             if (Application.isPlaying || !flower.Configured || EditorUtility.IsPersistent(flower)) return;
@@ -26,8 +27,10 @@ namespace Ossastra.Interaction.Editor
             using (new EditorGUILayout.HorizontalScope())
             {
                 if (GUILayout.Button("地表蓝光")) phase=0;
-                if (GUILayout.Button("抽茎")) phase=.54f;
-                if (GUILayout.Button("蓄光")) phase=1;
+                if (GUILayout.Button("双藤")) phase=.72f;
+                if (GUILayout.Button("星露")) phase=.88f;
+                if (GUILayout.Button("花苞")) phase=1;
+                if (GUILayout.Button("光环")) phase=2.10f;
                 if (GUILayout.Button("盛开")) phase=3;
             }
             if (previous != phase)
@@ -40,7 +43,7 @@ namespace Ossastra.Interaction.Editor
 
         private void OnDisable()
         {
-            if (preview && target is SaveFlowerView view && view != null && !Application.isPlaying) view.Preview(0);
+            if (preview && target is SaveFlowerView view && view != null && !Application.isPlaying) view.EndPreview();
         }
     }
 
