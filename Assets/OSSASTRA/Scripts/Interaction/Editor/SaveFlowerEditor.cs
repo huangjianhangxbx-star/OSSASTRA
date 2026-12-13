@@ -12,8 +12,12 @@ namespace Ossastra.Interaction.Editor
         private bool preview;
         public override void OnInspectorGUI()
         {
-            DrawDefaultInspector();
             var flower = (SaveFlowerView)target;
+            if (DrawDefaultInspector() && !EditorUtility.IsPersistent(flower))
+            {
+                flower.RefreshWind();
+                SceneView.RepaintAll();
+            }
             if (Application.isPlaying || !flower.Configured || EditorUtility.IsPersistent(flower)) return;
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("仅预览外观，不触发存档",EditorStyles.boldLabel);

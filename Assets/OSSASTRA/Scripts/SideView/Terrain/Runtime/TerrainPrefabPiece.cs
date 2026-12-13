@@ -310,8 +310,24 @@ namespace Ossastra.SideView.TerrainWorkshop
             foreach (var state in sorting.Values)
                 if (state.generated && state.group)
                 {
-                    if (Application.IsPlaying(gameObject)) Destroy(state.group);
-                    else DestroyImmediate(state.group);
+#if UNITY_EDITOR
+                    if (!Application.IsPlaying(gameObject))
+                    {
+                        // 退出试玩或删除整件时，Unity 正在销毁同一物体上的组件。
+                        // 等到下次编辑器更新，只清理单独移除图件组件后遗留的临时组。
+                        var group = state.group;
+                        UnityEditor.EditorApplication.delayCall += () =>
+                        {
+                            if (!group || group.hideFlags != GeneratedFlags || group.enabled) return;
+                            var piece = group.GetComponentInParent<TerrainPrefabPiece>(true);
+                            if (piece && piece.sorting.TryGetValue(group.transform, out var tracked) &&
+                                tracked.group == group) return;
+                            DestroyImmediate(group);
+                        };
+                        continue;
+                    }
+#endif
+                    Destroy(state.group);
                 }
         }
     }

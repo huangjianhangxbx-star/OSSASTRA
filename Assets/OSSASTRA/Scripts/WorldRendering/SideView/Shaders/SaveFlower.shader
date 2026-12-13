@@ -7,10 +7,14 @@ Shader "Ossastra/SideView/SaveFlower"
         _Phase ("演出阶段", Range(0,3)) = 0
         _Resonance ("回光", Range(0,1)) = 0
         _Light ("光效强度", Range(0,2)) = 1
+        _WindStrength ("风摆强度", Range(0,2)) = 1
+        _WindSpeed ("风速", Range(0,2)) = 1
+        [HideInInspector] _WindOffset ("风摆时间偏移（秒）", Float) = 0
+        _Glint ("花蕊闪光", Range(0,1)) = 0
     }
     SubShader
     {
-        Tags { "Queue"="Transparent" "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" "IgnoreProjector"="True" }
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" "IgnoreProjector"="True" "DisableBatching"="True" }
         Pass
         {
             Tags { "LightMode"="SRPDefaultUnlit" }
@@ -27,14 +31,28 @@ Shader "Ossastra/SideView/SaveFlower"
             SAMPLER(sampler_MainTex);
             CBUFFER_START(UnityPerMaterial)
                 float _Phase, _Resonance, _Light;
+                float _WindStrength, _WindSpeed, _WindOffset, _Glint;
             CBUFFER_END
-            struct Varyings { float4 position : SV_POSITION; float2 uv : TEXCOORD0; float clock : TEXCOORD1; };
+            struct Varyings { float4 position : SV_POSITION; float2 uv : TEXCOORD0; float clock : TEXCOORD1; float4 wind : TEXCOORD2; };
+            // 16 秒循环，四秒一阵。以根部世界坐标错开风相，茎、花托、花瓣依次跟随。
+            float breeze(float u, float x)
+            {
+                return .57*sin(4*u-.75*x+.2) + .30*sin(5*u-.46*x+.8) + .18*cos(7*u-.93*x+.28)
+                    + .10*sin(9*u-1.03*x+.28) + .13*sin(u-.2);
+            }
             Varyings Vert(float3 pos : POSITION, float2 uv : TEXCOORD0)
             {
                 Varyings o;
                 o.position = TransformObjectToHClip(pos);
                 o.uv = uv;
-                o.clock = _Time.y + TransformObjectToWorld(float3(0,0,0)).x * .77;
+                float x = TransformObjectToWorld(float3(0,0,0)).x;
+                o.clock = _Time.y + x * .77;
+                float u = (_Time.y*_WindSpeed + _WindOffset) * (TWO_PI/16);
+                float stem = breeze(u-.10,x);
+                float head = breeze(u-.19,x);
+                float nod = .046*breeze(u-.31,x) + .021*sin(5*u-.46*x-1);
+                float edge = .012*sin(6*u-.4*x-1.2) + .004*sin(15*u-.24*x);
+                o.wind = float4(.081*stem,.081*head,nod,edge)*(_WindStrength*smoothstep(.1,.92,_Phase));
                 return o;
             }
             float glow(float2 p, float2 size)
@@ -65,9 +83,18 @@ Shader "Ossastra/SideView/SaveFlower"
                 float idle = 1-smoothstep(.12,.9,gather);
                 float2 foot = p-float2(0,.017);
                 float rootLight = (.17+.41*breathing)*idle + .14 + .86*sin(gather*3.14159);
+                rootLight += .21*_Glint*(1-open);
                 float ground = rootLight * (1.55*glow(foot,float2(.047,.016))+.63*glow(foot,float2(.16,.046))
                     +.13*glow(foot,float2(.25,.11))+.28*glow(foot,float2(.22,.006)));
                 float mist = .32*idle*breathing*glow(foot-float2(0,.052),float2(.068,.095));
+                // 先对整株与附着的光效反解弯曲，再在原图格内采样。地表光与根部保持不动。
+                float h = smoothstep(.01,.71,p.y);
+                float bend = h*lerp(i.wind.x,i.wind.y,h);
+                float crown = smoothstep(.40,.70,p.y);
+                float tilt = crown*i.wind.z;
+                p.x -= bend + tilt*(p.y-.68);
+                float side = p.x-.032;
+                p.y += .8*bend*bend + tilt*side + crown*i.wind.w*saturate(5*side*side);
                 half4 plantColor = 0;
                 if (phase >= 1.94) plantColor = plant(p,float2(932,1157));
                 else if (phase>.05)
@@ -103,12 +130,12 @@ Shader "Ossastra/SideView/SaveFlower"
                     light += float3(.4,1.1,1.75)*glow(tip,float2(.046,.045))*smoothstep(0,.13,gather)*(1-smoothstep(1,1.6,phase));
                 }
                 float2 center = p-float2(.032,.78);
-                float heart = smoothstep(.62,1.12,phase)*(1-open)*.65 + flash;
+                float heart = smoothstep(.62,1.12,phase)*(1-open)*.65 + flash + .18*open*_Glint;
                 // 在局部光晕边缘收至零，深色底上不会显出卡片的四条边。
                 float halo = 1 - smoothstep(.19,.50,length(center));
                 light += heart*halo*(float3(.14,.46,1.02)*glow(center,float2(.22,.19)) + float3(.79,.95,1.09)*glow(center,float2(.079,.095)));
                 float2 star = p-float2(.032,.835);
-                light += open*float3(1,.72,.26)*(.24*breathing+flash)
+                light += open*float3(1,.72,.26)*(.24*breathing+flash+.55*_Glint)
                     *(glow(star,float2(.028,.036))+glow(star,float2(.009,.13))+glow(star,float2(.16,.007)));
                 [unroll] for (int n=0;n<7;n++)
                 {

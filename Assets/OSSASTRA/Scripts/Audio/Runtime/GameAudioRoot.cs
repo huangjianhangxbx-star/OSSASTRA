@@ -254,7 +254,22 @@ namespace Ossastra.Audio
             return SubmitSfxCore(request, definition, true);
         }
 
-        private SfxDecision SubmitSfxCore(SfxRequest request, SfxEventDefinitionSO definition, bool authoredSceneCue)
+        // 物件自带的循环可共用同一个 DSP 起点。和一次声分开校验，仍受来源、预算与混音约束。
+        internal SfxDecision SubmitSceneLoop(SfxSourceHandle source, SfxEventDefinitionSO definition,
+            string factKey, Vector3 position, double startDsp)
+        {
+            if (source == null || !sources.Contains(source)) return new SfxDecision(false, "SCENE_SOURCE_LEASE_UNAVAILABLE");
+            if (definition == null || !definition.loop ||
+                (definition.bus != SfxBus.Interaction && definition.bus != SfxBus.Ambience))
+                return new SfxDecision(false, "SCENE_LOOP_DEFINITION_REQUIRED");
+            if (!(startDsp > AudioSettings.dspTime) || double.IsInfinity(startDsp))
+                return new SfxDecision(false, "INVALID_LOOP_START");
+            var request = new SfxRequest(definition.eventId, source.SourceId, source.WorldScopeId,
+                source.Generation, factKey, position, Time.realtimeSinceStartupAsDouble);
+            return SubmitSfxCore(request, definition, true, startDsp);
+        }
+
+        private SfxDecision SubmitSfxCore(SfxRequest request, SfxEventDefinitionSO definition, bool authoredSceneCue, double startDsp = 0)
         {
             SfxDecision decision;bool issued=false;string reason="";
             if(!SfxAvailable)decision=new SfxDecision(false,"OWNER_UNAVAILABLE:"+SfxStatus);
@@ -262,7 +277,7 @@ namespace Ossastra.Audio
             else
             {
                 decision=Sfx.Submit(request,definition,Time.realtimeSinceStartupAsDouble);
-                if(decision.Accepted){issued=SfxPlayer.TryPlay(decision);if(!issued)reason=SfxPlayer.LastError;}
+                if(decision.Accepted){issued=SfxPlayer.TryPlay(decision, startDsp);if(!issued)reason=SfxPlayer.LastError;}
             }
             if(sfxHistory.Count>=128)sfxHistory.Dequeue();
             SfxVoiceRecord record=null;if(decision.Accepted)Sfx.TryGetVoice(decision.VoiceId,out record);

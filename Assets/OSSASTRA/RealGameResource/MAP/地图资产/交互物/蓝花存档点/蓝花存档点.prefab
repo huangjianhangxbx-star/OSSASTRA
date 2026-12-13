@@ -11,6 +11,7 @@ GameObject:
   - component: {fileID: 4242149165934654063}
   - component: {fileID: 2138812109682010861}
   - component: {fileID: 7339517901730689083}
+  - component: {fileID: 2281767080775002891}
   m_Layer: 0
   m_HasEditorInfo: 1
   m_Name: "\u84DD\u82B1\u5B58\u6863\u70B9"
@@ -89,6 +90,38 @@ MonoBehaviour:
   bloom: 0.6
   settle: 0.4
   pulse: 0.75
+  windStrength: 1
+  windSpeed: 1
+--- !u!114 &2281767080775002891
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 539228911324064924}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8c3531ccce63220488a3b13c521c479c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  preset: 1
+  volume: 0.78
+  airGain: 0.1
+  glintGain: 0.3
+  near: 1.45
+  far: 6.5
+  fade: 0.65
+  useAmbienceBus: 0
+  echoAir: {fileID: 8300000, guid: 79c38d2e4f07a314fb33c8a70c197640, type: 3}
+  echoGlints: {fileID: 8300000, guid: 0ddc923a77495c34594fe1cd2e3585ca, type: 3}
+  shimmerAir: {fileID: 8300000, guid: 62986242bcf129343af41d0c395b0298, type: 3}
+  shimmerGlints: {fileID: 8300000, guid: 842f9b11de3a73846b376031c99b13c5, type: 3}
+  flashes:
+  - 3.48
+  - 5.92
+  - 8.55
+  - 10.42
+  - 12.7
 --- !u!1 &4770156212741620836
 GameObject:
   m_ObjectHideFlags: 0

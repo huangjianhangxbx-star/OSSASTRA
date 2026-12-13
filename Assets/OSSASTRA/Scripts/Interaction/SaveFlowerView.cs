@@ -14,9 +14,15 @@ namespace Ossastra.Interaction
         [SerializeField, Min(.1f), InspectorName("花瓣舒展（秒）")] private float bloom = .6f;
         [SerializeField, Min(.1f), InspectorName("余光消退（秒）")] private float settle = .4f;
         [SerializeField, Min(.1f), InspectorName("再次存档回光（秒）")] private float pulse = .75f;
+        [Header("主花随风摆动")]
+        [SerializeField, Range(0, 2), InspectorName("摇曳幅度")] private float windStrength = 1;
+        [SerializeField, Range(0, 2), InspectorName("风速倍率")] private float windSpeed = 1;
 
         private static readonly int Phase = Shader.PropertyToID("_Phase");
         private static readonly int Resonance = Shader.PropertyToID("_Resonance");
+        private static readonly int WindStrength = Shader.PropertyToID("_WindStrength");
+        private static readonly int WindSpeed = Shader.PropertyToID("_WindSpeed");
+        private static readonly int Glint = Shader.PropertyToID("_Glint");
         private MaterialPropertyBlock block;
         private float elapsed;
         private bool previousOpen, confirmed;
@@ -68,6 +74,27 @@ namespace Ossastra.Interaction
             Apply(phase, 0);
         }
 
+        private void OnEnable() => RefreshWind();
+
+        public void RefreshWind()
+        {
+            if (flower == null) return;
+            block ??= new MaterialPropertyBlock();
+            flower.GetPropertyBlock(block);
+            block.SetFloat(WindStrength, windStrength);
+            block.SetFloat(WindSpeed, windSpeed);
+            flower.SetPropertyBlock(block);
+        }
+
+        internal void SetGlint(float intensity)
+        {
+            if (flower == null) return;
+            block ??= new MaterialPropertyBlock();
+            flower.GetPropertyBlock(block);
+            block.SetFloat(Glint, intensity);
+            flower.SetPropertyBlock(block);
+        }
+
         private void Apply(float phase, float light)
         {
             if (flower == null) return;
@@ -75,6 +102,8 @@ namespace Ossastra.Interaction
             flower.GetPropertyBlock(block);
             block.SetFloat(Phase, phase);
             block.SetFloat(Resonance, light);
+            block.SetFloat(WindStrength, windStrength);
+            block.SetFloat(WindSpeed, windSpeed);
             flower.SetPropertyBlock(block);
         }
 

@@ -70,7 +70,9 @@ namespace Ossastra.Audio
         }
 
         /// <summary>只启动仍在Arbitrator中的许可；重复使用同一许可不产生第二个声音。</summary>
-        public bool TryPlay(SfxDecision decision)
+        public bool TryPlay(SfxDecision decision) => TryPlay(decision, 0);
+
+        internal bool TryPlay(SfxDecision decision, double startDsp)
         {
             if (disposed) return Fail("PLAYER_DISPOSED");
             if (!decision.Accepted || !arbitrator.TryGetVoice(decision.VoiceId, out SfxVoiceRecord record))
@@ -123,7 +125,8 @@ namespace Ossastra.Audio
             if (startSample != 0) source.timeSamples = startSample;
             slot.ObservedPlaying = false;
             ActiveCount++;
-            source.Play();
+            if (startDsp > 0) source.PlayScheduled(startDsp);
+            else source.Play();
             ObservePlaying(slot);
             LastError = string.Empty;
             return true;
@@ -159,6 +162,14 @@ namespace Ossastra.Audio
         {
             var voice=Find(id);if(voice==null||voice.Source==null||!arbitrator.TryGetVoice(id,out var record))return false;
             voice.Source.transform.position=position;voice.gain=Mathf.Clamp01(gain);voice.Source.volume=record.Definition.volume*voice.gain*voice.acousticGain;return true;
+        }
+
+        // 以实际循环的采样位置驱动演出，避免游戏时间和音频设备时钟逐渐偏离。
+        internal float LoopSeconds(long id)
+        {
+            var source = id == 0 ? null : Find(id)?.Source;
+            return source != null && source.loop && source.clip != null
+                ? (float)source.timeSamples / source.clip.frequency : 0;
         }
 
         private void ApplyAcoustics(VoiceState voice,double now)
